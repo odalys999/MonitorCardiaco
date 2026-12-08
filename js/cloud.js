@@ -5,7 +5,7 @@ const messages = {
   authentication: 'Inicia sesión de nuevo.',
   password: 'La contraseña de eliminación es incorrecta.',
   admin: 'La operación requiere una cuenta administradora.',
-  busy: 'Hay una eliminación pendiente. Reanúdala desde Almacenamiento.',
+  busy: 'Hay una eliminación pendiente. Reanúdala desde Administrar datos.',
   stale: 'Los datos cambiaron. Vuelve a cargar la consulta o generar el resumen.',
   rate: 'Se alcanzó el límite de intentos. Espera 15 minutos.',
   job: 'La operación ya no está disponible. Genera un nuevo resumen.',
@@ -59,6 +59,7 @@ export function createCloudClient(settings = supabaseConfig) {
   }) : null;
 
   let identity = null;
+  let accountEmail = '';
   let status = configured ? 'checking' : 'signed-out';
   let requestScope = new AbortController();
   let notify = () => {};
@@ -73,6 +74,8 @@ export function createCloudClient(settings = supabaseConfig) {
       requestScope = new AbortController();
     }
     identity = nextIdentity;
+    const email = jwtClaims(session?.access_token ?? '').email;
+    accountEmail = identity && typeof email === 'string' ? email : '';
     status = next;
     if (!identity) profile.clear();
     notify(status);
@@ -107,6 +110,7 @@ export function createCloudClient(settings = supabaseConfig) {
   const client = {
     configured,
     get signedIn() { return identity !== null; },
+    get accountEmail() { return accountEmail; },
     start(listener) {
       notify = listener;
       notify(status);

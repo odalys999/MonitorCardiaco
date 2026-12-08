@@ -1,9 +1,16 @@
 import { cloudMessage } from './cloud.js';
 
 const number = new Intl.NumberFormat('es');
-const byteFormat = new Intl.NumberFormat('es', { style: 'unit', unit: 'byte', maximumFractionDigits: 0 });
-const kbFormat = new Intl.NumberFormat('es', { style: 'unit', unit: 'kilobyte', maximumFractionDigits: 2 });
-const mbFormat = new Intl.NumberFormat('es', { style: 'unit', unit: 'megabyte', maximumFractionDigits: 3 });
+const sizeFormat = new Intl.NumberFormat('es', { maximumFractionDigits: 2 });
+const unavailable = 'No disponible';
+const amount = value => value == null ? unavailable : number.format(value);
+
+function space(bytes) {
+  if (bytes == null) return unavailable;
+  const unit = bytes >= 1e9 ? 'GB' : (bytes >= 1e6 ? 'MB' : (bytes >= 1e3 ? 'KB' : 'B'));
+  const scale = { GB: 1e9, MB: 1e6, KB: 1e3, B: 1 };
+  return sizeFormat.format(bytes / scale[unit]) + ' ' + unit;
+}
 const percent = new Intl.NumberFormat('es', { style: 'percent', maximumFractionDigits: 1 });
 const date = new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -42,6 +49,11 @@ export function checkboxes(fieldset, entries) {
 export function renderStorage(cloud, refreshSession, resetTheme) {
   const element = id => document.getElementById(id);
   const details = element('storage-settings');
+  const advanced = element('storage-advanced');
+  const management = element('manage-data');
+  const account = element('cloud-account');
+  const overview = element('storage-overview');
+  const storageMessage = element('storage-message');
   const login = element('cloud-login');
   const logout = element('cloud-logout');
   const actions = element('cloud-actions');
@@ -52,7 +64,6 @@ export function renderStorage(cloud, refreshSession, resetTheme) {
   const message = element('cloud-message');
   const metrics = element('storage-metrics');
   const archive = element('archive-form');
-  const danger = element('danger-zone');
   const form = element('deletion-form');
   const confirm = element('confirm-deletion');
   const resume = element('resume-deletion');
@@ -62,52 +73,98 @@ export function renderStorage(cloud, refreshSession, resetTheme) {
   let preview = null;
   let processing = false;
 
-  function show(metricsData) {
-    const amount = value => value == null ? 'No disponible' : number.format(value);
-    function space(value) {
-      if (value == null) return 'No disponible';
-      if (value < 1_000) return byteFormat.format(value);
-      if (value < 1_000_000) return kbFormat.format(value / 1_000);
-      return mbFormat.format(value / 1_000_000);
-    }
-    const list = [
-      ['PostgreSQL · uso del proyecto', space(metricsData.databaseUsage)],
-      ['PostgreSQL · capacidad disponible', space(metricsData.databaseAvailable)],
-      ['PostgreSQL · filas recientes de esta cuenta', space(metricsData.recentBytes), metricsData.recentBytes, 500_000_000],
-      ['Storage · uso del proyecto', space(metricsData.storageUsage)],
-      ['Storage · capacidad disponible', space(metricsData.storageAvailable)],
-      ['Storage · bloques activos de esta cuenta', space(metricsData.compressedBytes), metricsData.compressedBytes, 1_000_000_000],
-      ['Dispositivos registrados', amount(metricsData.devices)],
-      ['Mediciones almacenadas', amount(metricsData.recent + metricsData.archived)],
-      ['Bloques históricos', amount(metricsData.blocks)],
-      ['Tamaño original de los bloques', space(metricsData.originalBytes)],
-      ['Tamaño comprimido', space(metricsData.compressedBytes)],
-      ['Ahorro real', metricsData.originalBytes ? percent.format(1 - metricsData.compressedBytes / metricsData.originalBytes) : 'No disponible'],
-      ['Última sincronización', metricsData.lastSync ? date.format(new Date(metricsData.lastSync)) : 'No disponible'],
-    ];
-    metrics.replaceChildren(...list.map(([label, value, used, planMaximum]) => {
+  let metricRequest;
+  let statistics;
+
+  function rows(target, values) {
+    target.replaceChildren(...values.map(({ label, value, icon, note, meter }) => {
       const row = document.createElement('div');
       const term = document.createElement('dt');
-      const desc = document.createElement('dd');
+      const description = document.createElement('dd');
       term.textContent = label;
-      desc.textContent = value;
-      if (planMaximum && used != null) {
-        const meter = document.createElement('meter');
-        meter.max = planMaximum;
-        meter.value = Math.min(used, planMaximum);
-        meter.setAttribute('aria-label', label + ' frente al máximo de referencia del plan gratuito');
-        meter.title = value + ' sobre ' + space(planMaximum) + ' de referencia';
-        desc.append(meter);
+      description.textContent = value;
+      if (icon) {
+        const namespace = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(namespace, 'svg');
+        const use = document.createElementNS(namespace, 'use');
+        svg.setAttribute('class', 'icon');
+        svg.setAttribute('aria-hidden', 'true');
+        use.setAttribute('href', './assets/icons/interface.svg#' + icon);
+        svg.append(use);
+        row.append(svg);
       }
-      row.append(term, desc);
+      if (note) {
+        const detail = document.createElement('small');
+        detail.textContent = note;
+        description.append(detail);
+      }
+      if (meter && meter[0] != null) {
+        const [used, maximum] = meter;
+        const indicator = document.createElement('meter');
+        indicator.max = maximum;
+        indicator.value = Math.min(used, maximum);
+        indicator.setAttribute('aria-label', label + ' frente al máximo de referencia del plan gratuito');
+        indicator.title = space(used) + ' sobre ' + space(maximum) + ' de referencia';
+        description.append(indicator);
+      }
+      row.append(term, description);
       return row;
     }));
   }
 
+  function showOverview(data, connected = true) {
+    rows(overview, [
+      { label: 'Conexión con la nube', value: connected ? 'Conectada' : unavailable, icon: 'cloud' },
+      { label: 'Espacio de tus mediciones', value: space(data ? data.recentBytes + data.compressedBytes : null), icon: 'storage',
+        note: data?.recentBytes > 0 ? 'Estimado' : '' },
+      { label: 'Dispositivos registrados', value: amount(data?.devices), icon: 'device' },
+      { label: 'Mediciones guardadas', value: amount(data ? data.recent + data.archived : null), icon: 'signal' },
+      { label: 'Última sincronización', value: data?.lastSync ? date.format(new Date(data.lastSync))
+        : (data ? 'Sin sincronizaciones' : unavailable), icon: 'clock' },
+    ]);
+  }
+
+  function showAdvanced(data) {
+    const list = [
+      ['PostgreSQL · uso del proyecto', space(data.databaseUsage)],
+      ['PostgreSQL · capacidad disponible', space(data.databaseAvailable)],
+      ['PostgreSQL · tamaño estimado de filas recientes', space(data.recentBytes), [data.recentBytes, 500_000_000]],
+      ['Supabase Storage · uso del proyecto', space(data.storageUsage)],
+      ['Supabase Storage · capacidad disponible', space(data.storageAvailable)],
+      ['Supabase Storage · bloques activos de esta cuenta', space(data.compressedBytes), [data.compressedBytes, 1_000_000_000]],
+      ['Bloques históricos', amount(data.blocks)],
+      ['Tamaño original de los registros archivados', space(data.originalBytes)],
+      ['Tamaño comprimido', space(data.compressedBytes)],
+      ['Ahorro', data.originalBytes ? percent.format(1 - data.compressedBytes / data.originalBytes) : unavailable],
+    ];
+    rows(metrics, list.map(([label, value, meter]) => ({ label, value, meter })));
+  }
+
+  function resetMetrics() {
+    metricRequest?.abort();
+    statistics = null;
+    overview.replaceChildren();
+    metrics.replaceChildren();
+  }
+
   async function loadStats() {
-    if (!session) return;
-    try { show(await cloud.call('statistics')); }
-    catch (error) { message.textContent = cloudMessage(error); }
+    if (!session || !details.open) return;
+    metricRequest?.abort();
+    metricRequest = new AbortController();
+    const { signal } = metricRequest;
+    storageMessage.textContent = 'Consultando el almacenamiento…';
+    try {
+      const result = await cloud.call('statistics', {}, signal);
+      if (signal.aborted) return;
+      statistics = result;
+      storageMessage.textContent = '';
+      showOverview(statistics);
+      if (advanced.open) showAdvanced(statistics);
+    } catch (error) {
+      if (signal.aborted) return;
+      storageMessage.textContent = cloudMessage(error);
+      showOverview(statistics, false);
+    }
   }
 
   function renderMode() {
@@ -125,7 +182,10 @@ export function renderStorage(cloud, refreshSession, resetTheme) {
   }
 
   function setSession(data, sessionStatus = 'checking') {
+    if (!data || data.revision !== session?.revision) resetMetrics();
     session = data;
+    account.textContent = data ? cloud.accountEmail || 'Cuenta autenticada' : '';
+    account.hidden = !data;
     status.textContent = !cloud.configured ? 'Supabase sin configurar.' : {
       checking: 'Comprobando la sesión…',
       unavailable: 'No se pudo comprobar la sesión.',
@@ -134,10 +194,16 @@ export function renderStorage(cloud, refreshSession, resetTheme) {
     }[sessionStatus];
     login.hidden = !cloud.configured || sessionStatus !== 'signed-out';
     retry.hidden = sessionStatus !== 'unavailable';
-    refresh.hidden = !data;
     actions.hidden = !data && retry.hidden;
     content.hidden = !data;
-    danger.hidden = !data?.admin;
+    management.hidden = !data?.admin;
+    if (!data?.admin) management.open = false;
+    storageMessage.textContent = !cloud.configured ? 'Nube sin configurar.' : {
+      checking: 'Comprobando la conexión…',
+      unavailable: 'Comprueba tu sesión en Cuenta.',
+      'signed-in': '',
+      'signed-out': 'Inicia sesión en Cuenta para consultar el almacenamiento.',
+    }[sessionStatus];
     element('archive-settings').hidden = !data?.admin;
     resume.hidden = !data?.job;
     form.hidden = Boolean(data?.job);
@@ -147,7 +213,7 @@ export function renderStorage(cloud, refreshSession, resetTheme) {
       archive.reset();
       form.reset();
       element('deletion-preview').textContent = '';
-      metrics.replaceChildren();
+      advanced.open = false;
       multiple.querySelectorAll('label').forEach(node => node.remove());
       form.elements.device.replaceChildren();
       deletionMessage.textContent = '';
@@ -175,6 +241,7 @@ export function renderStorage(cloud, refreshSession, resetTheme) {
     confirm.reset();
   });
   details.addEventListener('toggle', () => { if (details.open) void loadStats(); });
+  advanced.addEventListener('toggle', () => { if (advanced.open && statistics) showAdvanced(statistics); });
 
   login.addEventListener('submit', event => {
     event.preventDefault();

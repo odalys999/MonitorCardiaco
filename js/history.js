@@ -59,8 +59,8 @@ export function initializeHistory(cloud, devices) {
   function showEmptyMessage() {
     if (!cloud.configured) message.textContent = 'Supabase sin configurar.';
     else if (sessionStatus === 'checking') message.textContent = 'Comprobando la sesión…';
-    else if (sessionStatus === 'unavailable') message.textContent = 'Comprueba la sesión desde Configuración → Almacenamiento.';
-    else if (!session) message.textContent = 'Inicia sesión desde Configuración → Almacenamiento.';
+    else if (sessionStatus === 'unavailable') message.textContent = 'Comprueba la sesión desde Configuración → Cuenta.';
+    else if (!session) message.textContent = 'Inicia sesión desde Configuración → Cuenta.';
     else message.textContent = session.devices.length ? '' : 'Todavía no hay dispositivos registrados en Supabase.';
   }
 

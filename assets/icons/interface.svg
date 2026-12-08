@@ -24,6 +24,10 @@
   <symbol id="cloud" viewBox="0 0 24 24">
     <path d="M7 18h11a4 4 0 0 0 .7-7.9 6 6 0 0 0-11.5-1.7A4.8 4.8 0 0 0 7 18Z"/>
   </symbol>
+  <symbol id="storage" viewBox="0 0 24 24">
+    <rect x="3" y="5" width="18" height="14" rx="2"/>
+    <path d="M3 14h18m-5 2.5h.01m2.5 0h.01"/>
+  </symbol>
   <symbol id="clock" viewBox="0 0 24 24">
     <circle cx="12" cy="12" r="8.5"/>
     <path d="M12 7.5V12l3 2"/>

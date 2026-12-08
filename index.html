@@ -188,9 +188,10 @@
           </div>
         </form>
       </section>
-      <details class="device-settings" id="storage-settings">
-        <summary>Almacenamiento</summary>
+      <details class="device-settings" id="account-settings">
+        <summary>Cuenta</summary>
         <p class="device-status" id="cloud-status" role="status">Supabase sin configurar.</p>
+        <p class="account-identity" id="cloud-account" hidden></p>
         <form class="settings-fields storage-form" id="cloud-login" method="dialog" autocomplete="on" hidden>
           <label>Correo electrónico<input name="email" type="email" autocomplete="username" required></label>
           <label>Contraseña de la cuenta<input name="password" type="password" autocomplete="current-password" required></label>
@@ -198,53 +199,66 @@
         </form>
         <p id="cloud-message" class="form-error" role="status"></p>
         <div class="settings-actions" id="cloud-actions" hidden>
-          <button id="storage-refresh" class="action-button" type="button" hidden>Actualizar métricas</button>
           <button id="cloud-retry" class="action-button" type="button" hidden>Volver a comprobar la sesión</button>
           <button id="cloud-logout" class="action-button" type="button">Cerrar sesión</button>
         </div>
+      </details>
+      <details class="device-settings" id="storage-settings">
+        <summary>Almacenamiento</summary>
+        <p class="device-status" id="storage-message" role="status"></p>
         <div id="cloud-content" hidden>
-          <dl class="storage-metrics" id="storage-metrics"></dl>
-          <div id="archive-settings" hidden>
-            <h3>Archivado</h3>
-            <form id="archive-form" method="dialog" class="storage-form settings-fields">
-              <label>Archivar mediciones anteriores a<input name="before" type="datetime-local" required></label>
-              <button class="action-button" type="submit">Archivar un bloque</button>
-            </form>
-            <p id="archive-message" class="device-status" role="status"></p>
-          </div>
-          <section class="danger-zone" id="danger-zone" aria-labelledby="danger-title" hidden>
-            <h3 id="danger-title">Zona de peligro</h3>
-            <form class="settings-fields storage-form" id="deletion-form" method="dialog">
-              <label>Operación
-                <select name="mode">
-                  <option value="all">Eliminar todo el historial</option>
-                  <option value="device">Eliminar el historial de un dispositivo</option>
-                  <option value="range">Eliminar registros por fecha</option>
-                  <option value="devices">Eliminar dispositivos registrados</option>
-                  <option value="reset">Restablecimiento completo</option>
-                </select>
-              </label>
-              <label id="delete-device-field" hidden>Dispositivo<select name="device"></select></label>
-              <fieldset id="delete-multiple-field" class="device-checklist" hidden><legend>Dispositivos que se eliminarán</legend></fieldset>
-              <div class="date-fields" id="deletion-dates" hidden>
-                <label>Desde<input name="from" type="datetime-local"></label>
-                <label>Hasta (sin incluir)<input name="to" type="datetime-local"></label>
-              </div>
-              <button class="action-button" type="submit">Revisar el alcance</button>
-            </form>
-            <form class="settings-fields storage-form" id="confirm-deletion" method="dialog" autocomplete="off" hidden>
-              <p id="deletion-preview"></p>
-              <label>Contraseña de eliminación<input name="password" type="password" maxlength="512" autocomplete="off" required></label>
-              <label>Escribe ELIMINAR para confirmar<input name="confirmation" type="text" pattern="ELIMINAR" autocomplete="off" required></label>
-              <button class="action-button danger-button" type="submit">Confirmar eliminación</button>
-            </form>
-            <div class="settings-actions">
-              <button id="resume-deletion" class="action-button" type="button" hidden>Reanudar eliminación</button>
-              <button id="cleanup-storage" class="action-button" type="button">Procesar limpieza pendiente</button>
+          <dl class="storage-overview" id="storage-overview"></dl>
+          <details class="storage-advanced" id="storage-advanced">
+            <summary>Información avanzada</summary>
+            <dl class="storage-metrics" id="storage-metrics"></dl>
+            <div id="archive-settings" hidden>
+              <h3>Archivado manual</h3>
+              <form id="archive-form" method="dialog" class="storage-form settings-fields">
+                <label>Archivar mediciones anteriores a<input name="before" type="datetime-local" required></label>
+                <button class="action-button" type="submit">Archivar un bloque</button>
+              </form>
+              <p id="archive-message" class="device-status" role="status"></p>
             </div>
-            <p id="deletion-message" class="device-status" role="status"></p>
-          </section>
+            <div class="settings-actions">
+              <button id="storage-refresh" class="action-button" type="button">Actualizar métricas</button>
+            </div>
+          </details>
         </div>
+      </details>
+      <details class="device-settings" id="manage-data" hidden>
+        <summary>Administrar datos</summary>
+        <section class="danger-zone" id="danger-zone" aria-labelledby="danger-title">
+          <h3 id="danger-title">Zona de peligro</h3>
+          <form class="settings-fields storage-form" id="deletion-form" method="dialog">
+            <label>Operación
+              <select name="mode">
+                <option value="all">Eliminar todo el historial</option>
+                <option value="device">Eliminar el historial de un dispositivo</option>
+                <option value="range">Eliminar registros por fecha</option>
+                <option value="devices">Eliminar dispositivos registrados</option>
+                <option value="reset">Restablecimiento completo</option>
+              </select>
+            </label>
+            <label id="delete-device-field" hidden>Dispositivo<select name="device"></select></label>
+            <fieldset id="delete-multiple-field" class="device-checklist" hidden><legend>Dispositivos que se eliminarán</legend></fieldset>
+            <div class="date-fields" id="deletion-dates" hidden>
+              <label>Desde<input name="from" type="datetime-local"></label>
+              <label>Hasta (sin incluir)<input name="to" type="datetime-local"></label>
+            </div>
+            <button class="action-button" type="submit">Revisar el alcance</button>
+          </form>
+          <form class="settings-fields storage-form" id="confirm-deletion" method="dialog" autocomplete="off" hidden>
+            <p id="deletion-preview"></p>
+            <label>Contraseña de eliminación<input name="password" type="password" maxlength="512" autocomplete="off" required></label>
+            <label>Escribe ELIMINAR para confirmar<input name="confirmation" type="text" pattern="ELIMINAR" autocomplete="off" required></label>
+            <button class="action-button danger-button" type="submit">Confirmar eliminación</button>
+          </form>
+          <div class="settings-actions">
+            <button id="resume-deletion" class="action-button" type="button" hidden>Reanudar eliminación</button>
+            <button id="cleanup-storage" class="action-button" type="button">Procesar limpieza pendiente</button>
+          </div>
+          <p id="deletion-message" class="device-status" role="status"></p>
+        </section>
       </details>
     </div>
   </dialog>

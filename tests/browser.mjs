@@ -58,7 +58,7 @@ const encodeJWTPart = object => Buffer.from(JSON.stringify(object)).toString('ba
 
 function authFixture(expiresIn = 3600) {
   return { expiresIn, accessTokens: new Set(), refreshTokens: new Map(),
-    revoked: false, refreshes: 0, logins: 0, waitForSession: null, snapshotUnavailable: false };
+    revoked: false, refreshes: 0, logins: 0, waitForSession: null, snapshotUnavailable: false, actions: [] };
 }
 
 async function connect(page, auth = authFixture()) {
@@ -95,7 +95,7 @@ async function connect(page, auth = authFixture()) {
         auth.refreshTokens.delete(data.refresh_token);
         expiresIn = 3600;
       }
-      const payload = { sub: owner, session_id: sessionId, exp: Math.floor(Date.now() / 1000) + expiresIn };
+      const payload = { sub: owner, session_id: sessionId, email: authUser.email, exp: Math.floor(Date.now() / 1000) + expiresIn };
       const token = encodeJWTPart({ alg: 'HS256', typ: 'JWT' }) + '.' + encodeJWTPart(payload) + '.fixture-signature';
       const refreshToken = randomUUID();
       auth.accessTokens.add(token);
@@ -110,6 +110,7 @@ async function connect(page, auth = authFixture()) {
       return valid ? reply(200, authUser) : reply(401, { code: 'session_not_found', msg: 'Sesión inválida' });
     }
     const data = req.postDataJSON();
+    if (data?.action) auth.actions.push(data.action);
     if (data?.action === 'session' && auth.waitForSession) await auth.waitForSession;
     if (data?.action === 'session' && auth.snapshotUnavailable) return reply(503, { error: 'unavailable' });
     if (valid) headers.set('Authorization', 'Bearer authorized-owner');
@@ -122,7 +123,10 @@ async function connect(page, auth = authFixture()) {
 
 const get = (page, id) => page.locator('#' + id);
 const gear = page => page.getByRole('button', { name: 'Configuración', exact: true });
-const storage = page => page.getByText('Almacenamiento', { exact: true });
+const storage = page => get(page, 'storage-settings').locator(':scope > summary');
+const account = page => get(page, 'account-settings').locator(':scope > summary');
+const advanced = page => get(page, 'storage-advanced').locator(':scope > summary');
+const manage = page => get(page, 'manage-data').locator(':scope > summary');
 const history = page => page.getByRole('button', { name: 'Historial', exact: true });
 const noOverflow = page => page.evaluate(() => {
   const dialog = document.querySelector('dialog[open]');
@@ -136,17 +140,16 @@ async function save(page, name) {
 
 async function auth(page) {
   await gear(page).click();
-  await storage(page).click();
+  await account(page).click();
   await page.getByLabel('Correo electrónico').fill('review@example.test');
   await page.getByLabel('Contraseña de la cuenta').fill('isolated-fixture');
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
   try {
-    await get(page, 'cloud-content').waitFor({ state: 'visible', timeout: 5000 });
+    await get(page, 'cloud-account').waitFor({ state: 'visible', timeout: 5000 });
   } catch (error) {
     console.error('Estado del formulario de acceso:', await get(page, 'cloud-message').textContent());
     throw error;
   }
-  await get(page, 'storage-metrics').locator('dd').first().waitFor();
 }
 
 async function consult(page) {
@@ -188,7 +191,7 @@ async function retainedSessionTests() {
   let context = await chromium.launchPersistentContext(profile, options);
   const openStorage = async page => {
     await gear(page).click();
-    await storage(page).click();
+    await account(page).click();
   };
 
   try {
@@ -226,8 +229,8 @@ async function retainedSessionTests() {
     assert(await get(reopened, 'cloud-login').isHidden());
     release();
     authState.waitForSession = null;
-    await get(reopened, 'cloud-content').waitFor();
-    assert(await get(reopened, 'danger-zone').isVisible());
+    await get(reopened, 'cloud-account').waitFor();
+    assert(await get(reopened, 'manage-data').isVisible());
     assert.equal(await reopened.getByLabel('Apariencia').inputValue(), 'light');
     assert.equal(await get(reopened, 'device-selection').getByText('Dispositivo de revisión').count(), 1);
     assert.equal(authState.logins, 1);
@@ -239,7 +242,7 @@ async function retainedSessionTests() {
     await connect(primary, authState);
     await primary.goto(base + '/MonitorCardiaco/');
     await openStorage(primary);
-    await get(primary, 'cloud-content').waitFor();
+    await get(primary, 'cloud-account').waitFor();
     assert.equal(authState.logins, 1);
 
     authState.snapshotUnavailable = true;
@@ -250,7 +253,7 @@ async function retainedSessionTests() {
     assert(await primary.evaluate(key => localStorage.getItem(key) !== null, authStorage));
     authState.snapshotUnavailable = false;
     await get(primary, 'cloud-retry').click();
-    await get(primary, 'cloud-content').waitFor();
+    await get(primary, 'cloud-account').waitFor();
     assert.equal(authState.logins, 1);
 
     const peer = await context.newPage();
@@ -259,7 +262,7 @@ async function retainedSessionTests() {
     await connect(peer, authState);
     await peer.goto(base + '/MonitorCardiaco/');
     await openStorage(peer);
-    await get(peer, 'cloud-content').waitFor();
+    await get(peer, 'cloud-account').waitFor();
     await peer.getByRole('button', { name: 'Añadir dispositivo' }).click();
     await get(peer, 'device-form').getByLabel('API Token de Ubidots').fill('fixture-ephemeral-input');
     await get(primary, 'cloud-logout').click();
@@ -273,7 +276,7 @@ async function retainedSessionTests() {
     await primary.getByLabel('Correo electrónico').fill(authUser.email);
     await primary.getByLabel('Contraseña de la cuenta').fill('isolated-fixture');
     await primary.getByRole('button', { name: 'Iniciar sesión' }).click();
-    await get(peer, 'cloud-content').waitFor();
+    await get(peer, 'cloud-account').waitFor();
     assert.equal(await get(peer, 'device-selection').getByText('Dispositivo de revisión').count(), 1);
     assert.equal(authState.logins, 2);
   } finally {
@@ -305,8 +308,8 @@ async function refreshAndRevocationTests() {
     await expireAccessToken();
     await page.reload();
     await gear(page).click();
-    await storage(page).click();
-    await get(page, 'cloud-content').waitFor();
+    await account(page).click();
+    await get(page, 'cloud-account').waitFor();
     assert.equal(authState.refreshes, 2);
     assert.equal(authState.logins, 1);
 
@@ -315,20 +318,20 @@ async function refreshAndRevocationTests() {
     await expireAccessToken();
     await page.reload();
     await gear(page).click();
-    await storage(page).click();
+    await account(page).click();
     await page.getByRole('button', { name: 'Iniciar sesión' }).waitFor();
     assert.equal(await page.evaluate(key => localStorage.getItem(key), authStorage), null);
     assert.equal(await get(page, 'device-selection').locator('option').count(), 1);
-    assert(await get(page, 'danger-zone').isHidden());
+    assert(await get(page, 'manage-data').isHidden());
 
     // Also clear a session rejected by the server before its local expiry.
     authState.revoked = false;
     await page.getByLabel('Correo electrónico').fill(authUser.email);
     await page.getByLabel('Contraseña de la cuenta').fill('isolated-fixture');
     await page.getByRole('button', { name: 'Iniciar sesión' }).click();
-    await get(page, 'cloud-content').waitFor();
+    await get(page, 'cloud-account').waitFor();
     authState.revoked = true;
-    await get(page, 'storage-refresh').click();
+    await storage(page).click();
     await page.getByRole('button', { name: 'Iniciar sesión' }).waitFor();
     assert.equal(await page.evaluate(key => localStorage.getItem(key), authStorage), null);
   } finally {
@@ -381,7 +384,8 @@ try {
       if (!request.failure()?.errorText.includes('ERR_ABORTED')) console.error('Solicitud de prueba fallida:', new URL(request.url()).pathname, request.failure()?.errorText);
     });
     page.on('console', entry => { if (['warning', 'error'].includes(entry.type())) { errors.push(entry.text()); console.error(entry.text()); } });
-    await connect(page);
+    const accountState = authFixture();
+    await connect(page, accountState);
     await page.goto(base + '/MonitorCardiaco/');
     await gear(page).click();
     const appearance = page.getByLabel('Apariencia');
@@ -397,22 +401,49 @@ try {
     await auth(page);
     await page.reload();
     await gear(page).click();
-    await storage(page).click();
-    await get(page, 'cloud-content').waitFor({ state: 'visible' });
+    await account(page).click();
+    await get(page, 'cloud-account').waitFor({ state: 'visible' });
+    assert.equal(await get(page, 'cloud-account').textContent(), authUser.email);
     assert(await get(page, 'cloud-login').isHidden());
-    await get(page, 'storage-metrics').locator('dd').first().waitFor();
-    if (key === 'pc') {
-      await appearance.selectOption('dark');
-      await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
-    }
+    assert(!accountState.actions.includes('statistics'));
+    assert(await get(page, 'danger-zone').isHidden());
+
+    await storage(page).click();
+    await get(page, 'storage-overview').locator('dd').first().waitFor();
+    assert.equal(await get(page, 'storage-overview').locator('dd').count(), 5);
+    assert.match(await get(page, 'storage-overview').textContent(), /Estimado/);
+    assert.equal(await get(page, 'storage-metrics').locator('dd').count(), 0);
+    assert.equal(accountState.actions.filter(action => action === 'statistics').length, 1);
+    assert(await get(page, 'archive-form').isHidden());
     assert(await noOverflow(page));
-    assert.match(await get(page, 'storage-metrics').textContent(), /No disponible/);
+
     if (screenshot) {
-      await get(page, 'storage-settings').locator('summary').evaluate(node => node.scrollIntoView({ block: 'start' }));
-      await save(page, key + '-almacenamiento');
-      await get(page, 'danger-title').evaluate(node => node.scrollIntoView({ block: 'start' }));
-      await save(page, key + '-zona-de-peligro');
+      for (const theme of ['light', 'dark']) {
+        await appearance.selectOption(theme);
+        await page.waitForFunction(expected => document.documentElement.dataset.theme === expected, theme);
+        await account(page).evaluate(node => node.scrollIntoView({ block: 'start' }));
+        await save(page, key + '-almacenamiento-' + theme);
+      }
     }
+
+    await advanced(page).click();
+    await get(page, 'storage-metrics').locator('dd').first().waitFor();
+    assert.match(await get(page, 'storage-metrics').textContent(), /No disponible/);
+    assert.match(await get(page, 'storage-metrics').textContent(), /Bloques históricos/);
+    assert(await get(page, 'archive-form').isVisible());
+    await advanced(page).click();
+    await advanced(page).click();
+    assert.equal(accountState.actions.filter(action => action === 'statistics').length, 1);
+    await Promise.all([
+      page.waitForResponse(response => response.url() === project + '/functions/v1/monitor'
+        && response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'statistics'),
+      get(page, 'storage-refresh').click(),
+    ]);
+    assert.equal(accountState.actions.filter(action => action === 'statistics').length, 2);
+    await advanced(page).click();
+    await manage(page).click();
+    assert(await get(page, 'danger-title').isVisible());
+    await manage(page).click();
 
     await get(page, 'close-settings').click();
     await consult(page);
@@ -422,7 +453,6 @@ try {
     assert.match(await get(page, 'history-rows').innerText(), /Reciente/);
     await get(page, 'history-count').click();
     await page.getByText('4 registros en el intervalo.').waitFor();
-    if (screenshot) await save(page, key + '-historial');
     if (key === 'pc') {
       await verifyDownloads(page);
       await page.locator('#history-variables').getByLabel('beta', { exact: true }).uncheck();
@@ -455,6 +485,10 @@ try {
   await connect(adminPage);
   await adminPage.goto(base + '/MonitorCardiaco/');
   await auth(adminPage);
+  await manage(adminPage).click();
+  assert.deepEqual(await get(adminPage, 'deletion-form').locator('select[name="mode"] option').evaluateAll(
+    options => options.map(option => option.value),
+  ), ['all', 'device', 'range', 'devices', 'reset']);
   await get(adminPage, 'deletion-form').getByLabel('Operación').selectOption('reset');
   await adminPage.getByRole('button', { name: 'Revisar el alcance' }).click();
   await get(adminPage, 'deletion-preview').waitFor();

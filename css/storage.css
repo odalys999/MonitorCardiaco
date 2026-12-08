@@ -26,6 +26,29 @@
 }
 
 .storage-form { margin-top: 12px; }
+.account-identity { margin-top: 2px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+
+.storage-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.storage-overview > div {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--field-bg);
+}
+.storage-overview > div:last-child { grid-column: 1 / -1; }
+.storage-overview .icon { width: 16px; height: 16px; color: var(--summary-icon); }
+.storage-overview dt { color: var(--muted); font-size: 12px; }
+.storage-overview dd { color: var(--summary-value); font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.storage-overview small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+.storage-advanced { margin-top: 12px; }
+.storage-advanced > summary { width: fit-content; padding-block: 5px; font-size: 13px; font-weight: 650; cursor: pointer; }
+#archive-settings h3 { font-size: 14px; margin: 14px 0 0; }
+
 .storage-metrics { display: grid; gap: 3px 12px; margin-block: 14px; }
 .storage-metrics > div { display: grid; grid-template-columns: 1.3fr 1fr; gap: 10px; padding-block: 5px; border-bottom: 1px solid var(--border); }
 .storage-metrics dt { color: var(--muted); font-size: 13px; }
@@ -33,7 +56,7 @@
 
 .storage-metrics meter { display: block; width: 100%; height: 8px; margin-top: 3px; accent-color: var(--green); }
 
-.danger-zone { margin-top: 18px; padding: 12px; border: 1px solid var(--brand-border); border-radius: 9px; }
+.danger-zone { margin-top: 8px; padding: 12px; border: 1px solid var(--brand-border); border-radius: 9px; }
 .danger-zone h3, .danger-button { color: var(--red); }
 .danger-button { border-color: var(--brand-border); background: var(--brand-bg); }
 
