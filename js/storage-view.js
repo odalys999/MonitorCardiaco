@@ -44,6 +44,9 @@ export function renderStorage(cloud, refreshSession, resetTheme) {
   const details = element('storage-settings');
   const login = element('cloud-login');
   const logout = element('cloud-logout');
+  const actions = element('cloud-actions');
+  const retry = element('cloud-retry');
+  const refresh = element('storage-refresh');
   const content = element('cloud-content');
   const status = element('cloud-status');
   const message = element('cloud-message');
@@ -121,17 +124,29 @@ export function renderStorage(cloud, refreshSession, resetTheme) {
     preview = null;
   }
 
-  function setSession(data) {
+  function setSession(data, sessionStatus = 'checking') {
     session = data;
-    status.textContent = !cloud.configured ? 'Supabase sin configurar.'
-      : (data ? 'Conectado a Supabase · sesión autorizada.' : 'Supabase configurado · inicia sesión.');
-    login.hidden = !cloud.configured || Boolean(data);
+    status.textContent = !cloud.configured ? 'Supabase sin configurar.' : {
+      checking: 'Comprobando la sesión…',
+      unavailable: 'No se pudo comprobar la sesión.',
+      'signed-in': 'Conectado a Supabase · sesión autorizada.',
+      'signed-out': 'Supabase configurado · inicia sesión.',
+    }[sessionStatus];
+    login.hidden = !cloud.configured || sessionStatus !== 'signed-out';
+    retry.hidden = sessionStatus !== 'unavailable';
+    refresh.hidden = !data;
+    actions.hidden = !data && retry.hidden;
     content.hidden = !data;
     danger.hidden = !data?.admin;
     element('archive-settings').hidden = !data?.admin;
     resume.hidden = !data?.job;
     form.hidden = Boolean(data?.job);
     if (!data) {
+      message.textContent = '';
+      login.reset();
+      archive.reset();
+      form.reset();
+      element('deletion-preview').textContent = '';
       metrics.replaceChildren();
       multiple.querySelectorAll('label').forEach(node => node.remove());
       form.elements.device.replaceChildren();
@@ -167,24 +182,14 @@ export function renderStorage(cloud, refreshSession, resetTheme) {
     const credentials = [email.value.trim(), password.value];
     password.value = '';
     void action(event.submitter, message, async () => {
-      await cloud.signIn(...credentials);
-      try { await refreshSession(true); }
-      catch (error) {
-        await cloud.signOut();
-        throw error;
-      }
+      try { await cloud.signIn(...credentials); }
+      finally { credentials.fill(''); }
     });
   });
 
-  logout.addEventListener('click', () => {
-    void action(logout, message, async () => {
-      const revoke = cloud.signOut();
-      setSession(null);
-      await refreshSession();
-      await revoke;
-    });
-  });
-  element('storage-refresh').addEventListener('click', () => void loadStats());
+  logout.addEventListener('click', () => { void action(logout, message, () => cloud.signOut()); });
+  retry.addEventListener('click', () => { void action(retry, message, () => cloud.retry()); });
+  refresh.addEventListener('click', () => void loadStats());
 
   archive.addEventListener('submit', event => {
     event.preventDefault();

@@ -101,4 +101,5 @@ export function initializeSettings(devices, saveDevice) {
 
   devices.subscribe(renderDevices);
   renderDevices();
+  return { resetDeviceForm: hideForm };
 }

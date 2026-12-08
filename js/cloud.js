@@ -1,3 +1,4 @@
+import { AuthClient, isAuthRetryableFetchError } from '../assets/vendor/supabase-auth-2.120.0.js';
 import { supabaseConfig } from './supabase-config.js';
 
 const messages = {
@@ -22,76 +23,135 @@ export function cloudMessage(error) {
   return messages[error?.message] ?? error?.userMessage ?? messages.unavailable;
 }
 
+function jwtClaims(token) {
+  try {
+    return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+  } catch {
+    return {};
+  }
+}
+
+function sessionIdentity(session) {
+  const { sub, session_id } = jwtClaims(session?.access_token ?? '');
+  return typeof sub === 'string' && typeof session_id === 'string' ? sub + ':' + session_id : null;
+}
+
 export function createCloudClient(settings = supabaseConfig) {
   const configured = /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(settings.url)
-    && /^(sb_publishable_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_.-]+)$/.test(settings.publishableKey)
-    && (!settings.publishableKey.startsWith('eyJ') || isLegacyAnon(settings.publishableKey));
+    && (/^sb_publishable_[A-Za-z0-9_-]+$/.test(settings.publishableKey)
+      || jwtClaims(settings.publishableKey).role === 'anon');
   const base = settings.url.replace(/\/$/, '');
   const apiHeaders = { apikey: settings.publishableKey, 'Content-Type': 'application/json' };
-  let session = null;
-  let refreshTask = null;
-  let generation = 0;
+  const storageKey = configured ? 'monitor-cardiaco.auth.' + new URL(base).hostname : '';
+  const profile = new Map();
+  const auth = configured ? new AuthClient({
+    url: base + '/auth/v1',
+    headers: { apikey: settings.publishableKey },
+    storageKey,
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: false,
+    userStorage: {
+      getItem: key => profile.get(key) ?? null,
+      setItem: (key, value) => { profile.set(key, value); },
+      removeItem: key => { profile.delete(key); },
+    },
+  }) : null;
 
-  function isLegacyAnon(token) {
-    try {
-      return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role === 'anon';
-    } catch {
-      return false;
+  let identity = null;
+  let status = configured ? 'checking' : 'signed-out';
+  let requestScope = new AbortController();
+  let notify = () => {};
+  let logout = null;
+
+  function setAuthState(session, nextStatus = 'signed-out', force = false) {
+    const nextIdentity = sessionIdentity(session);
+    const next = nextIdentity ? 'signed-in' : nextStatus;
+    if (nextIdentity === identity && next === status && !force) return;
+    if (nextIdentity !== identity || next !== status) {
+      requestScope.abort();
+      requestScope = new AbortController();
+    }
+    identity = nextIdentity;
+    status = next;
+    if (!identity) profile.clear();
+    notify(status);
+  }
+
+  async function restore(force = false) {
+    if (!auth || logout) return;
+    const scope = requestScope;
+    const { data, error } = await auth.getSession();
+    if (scope.signal.aborted || logout) return;
+    if (error && isAuthRetryableFetchError(error)) {
+      setAuthState(null, 'unavailable', force);
+    } else {
+      setAuthState(data.session, 'signed-out', force);
     }
   }
 
-  async function auth(grant, payload) {
-    const response = await fetch(base + '/auth/v1/token?grant_type=' + grant, {
-      method: 'POST', headers: apiHeaders, body: JSON.stringify(payload), cache: 'no-store',
+  auth?.onAuthStateChange((event, session) => {
+    if (event === 'INITIAL_SESSION' || logout) return;
+    setAuthState(session);
+  });
+
+  if (auth) {
+    window.addEventListener('storage', event => {
+      if (event.storageArea !== window.localStorage || (event.key !== storageKey && event.key !== null)) return;
+      // Browser storage events also synchronize browsers without BroadcastChannel.
+      if (!event.newValue) setAuthState(null);
+      else void restore();
     });
-    if (!response.ok) throw new Error(response.status >= 500 ? 'unavailable' : 'authentication');
-    const data = await response.json();
-    return { access: data.access_token, refresh: data.refresh_token, expires: Date.now() + data.expires_in * 1000 };
   }
 
-  return {
+  const client = {
     configured,
-    get signedIn() { return Boolean(session); },
-    async signIn(email, password) {
-      if (!configured) throw new Error('unavailable');
-      const request = ++generation;
-      const next = await auth('password', { email, password });
-      if (generation !== request) throw new Error('authentication');
-      session = next;
+    get signedIn() { return identity !== null; },
+    start(listener) {
+      notify = listener;
+      notify(status);
+      void restore();
     },
-    async signOut() {
-      const access = session?.access;
-      generation++;
-      session = null;
-      refreshTask = null;
-      if (access) await fetch(base + '/auth/v1/logout?scope=local', {
-        method: 'POST', headers: { ...apiHeaders, Authorization: 'Bearer ' + access }, cache: 'no-store',
-      }).catch(() => {});
+    retry() { return restore(true); },
+    async signIn(email, password) {
+      if (!auth) throw new Error('unavailable');
+      if (logout) await logout;
+      const { data, error } = await auth.signInWithPassword({ email, password });
+      if (error) throw new Error(isAuthRetryableFetchError(error) ? 'unavailable' : 'authentication');
+      setAuthState(data.session);
+    },
+    signOut() {
+      if (!auth) return Promise.resolve();
+      if (!logout) {
+        logout = auth.signOut({ scope: 'local' }).finally(() => { logout = null; });
+        setAuthState(null);
+      }
+      return logout;
     },
     async call(action, input = {}, signal) {
-      if (!session) throw new Error('authentication');
-      const request = generation;
-      if (session.expires - Date.now() < 30_000) {
-        if (!refreshTask) {
-          const pending = auth('refresh_token', { refresh_token: session.refresh }).finally(() => {
-            if (refreshTask === pending) refreshTask = null;
-          });
-          refreshTask = pending;
-        }
-        const next = await refreshTask;
-        if (request !== generation) throw new Error('authentication');
-        session = next;
+      if (!identity) throw new Error('authentication');
+      const scope = requestScope;
+      const { data, error } = await auth.getSession();
+      if (scope.signal.aborted) throw new Error('authentication');
+      if (error && isAuthRetryableFetchError(error)) throw new Error('unavailable');
+      if (sessionIdentity(data.session) !== identity) {
+        setAuthState(data.session);
+        throw new Error('authentication');
       }
-      if (request !== generation) throw new Error('authentication');
       const response = await fetch(base + '/functions/v1/monitor', {
-        method: 'POST', cache: 'no-store', signal,
-        headers: { ...apiHeaders, Authorization: 'Bearer ' + session.access },
+        method: 'POST', cache: 'no-store', signal: signal ?? scope.signal,
+        headers: { ...apiHeaders, Authorization: 'Bearer ' + data.session.access_token },
         body: JSON.stringify({ action, ...input }),
       });
       const result = await response.json().catch(() => ({}));
-      if (request !== generation) throw new Error('authentication');
+      if (scope.signal.aborted) throw new Error('authentication');
+      if (response.status === 401 && result.error === 'authentication') {
+        // Supabase clears the device locally even if it cannot revoke it over the network.
+        void client.signOut().catch(() => {});
+      }
       if (!response.ok) throw new Error(result.error ?? 'unavailable');
       return result;
     },
   };
+  return client;
 }

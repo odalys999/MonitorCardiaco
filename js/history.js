@@ -25,6 +25,7 @@ export function initializeHistory(cloud, devices) {
   const xlsx = get('export-xlsx');
   const cancelExport = get('cancel-export');
   let session = null;
+  let sessionStatus = cloud.configured ? 'checking' : 'signed-out';
   let controller = null;
   let exportController = null;
   let query = null;
@@ -56,9 +57,11 @@ export function initializeHistory(cloud, devices) {
   }
 
   function showEmptyMessage() {
-    message.textContent = !cloud.configured ? 'Supabase sin configurar.'
-      : (!session ? 'Inicia sesión desde Configuración → Almacenamiento.'
-        : (!session.devices.length ? 'Todavía no hay dispositivos registrados en Supabase.' : ''));
+    if (!cloud.configured) message.textContent = 'Supabase sin configurar.';
+    else if (sessionStatus === 'checking') message.textContent = 'Comprobando la sesión…';
+    else if (sessionStatus === 'unavailable') message.textContent = 'Comprueba la sesión desde Configuración → Almacenamiento.';
+    else if (!session) message.textContent = 'Inicia sesión desde Configuración → Almacenamiento.';
+    else message.textContent = session.devices.length ? '' : 'Todavía no hay dispositivos registrados en Supabase.';
   }
 
   async function loadVariables() {
@@ -79,14 +82,16 @@ export function initializeHistory(cloud, devices) {
     }
   }
 
-  function setSession(data) {
+  function setSession(data, status) {
     session = data;
+    sessionStatus = status;
     resetResults();
     checkboxes(variables, []);
     showEmptyMessage();
     form.hidden = exportPanel.hidden = !data?.devices.length;
     if (!data) {
       exportController?.abort();
+      form.reset();
       source.replaceChildren();
       exportMessage.textContent = '';
     }

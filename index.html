@@ -197,11 +197,12 @@
           <button type="submit" class="action-button action-primary">Iniciar sesión</button>
         </form>
         <p id="cloud-message" class="form-error" role="status"></p>
+        <div class="settings-actions" id="cloud-actions" hidden>
+          <button id="storage-refresh" class="action-button" type="button" hidden>Actualizar métricas</button>
+          <button id="cloud-retry" class="action-button" type="button" hidden>Volver a comprobar la sesión</button>
+          <button id="cloud-logout" class="action-button" type="button">Cerrar sesión</button>
+        </div>
         <div id="cloud-content" hidden>
-          <div class="settings-actions">
-            <button id="storage-refresh" class="action-button" type="button">Actualizar métricas</button>
-            <button id="cloud-logout" class="action-button" type="button">Cerrar sesión</button>
-          </div>
           <dl class="storage-metrics" id="storage-metrics"></dl>
           <div id="archive-settings" hidden>
             <h3>Archivado</h3>

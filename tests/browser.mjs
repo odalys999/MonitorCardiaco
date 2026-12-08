@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { chromium, devices as profiles } from 'playwright';
-import { fixture, origin, project, publicKey, stamp } from './fixture.mjs';
+import { fixture, origin, owner, project, publicKey, stamp } from './fixture.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const captures = process.env.MONITOR_CAPTURES ? resolve(process.env.MONITOR_CAPTURES) : null;
@@ -48,24 +49,73 @@ assert.equal((await db.ingest(otherId, 'dispositivo secundario', [
 const executablePath = process.env.CHROMIUM_PATH || undefined;
 const browser = await chromium.launch({ executablePath });
 
-async function connect(page) {
+const authStorage = 'monitor-cardiaco.auth.' + new URL(project).hostname;
+const authUser = {
+  id: owner, aud: 'authenticated', role: 'authenticated', email: 'review@example.test',
+  created_at: '2026-01-01T00:00:00Z', app_metadata: {}, user_metadata: {},
+};
+const encodeJWTPart = object => Buffer.from(JSON.stringify(object)).toString('base64url');
+
+function authFixture(expiresIn = 3600) {
+  return { expiresIn, accessTokens: new Set(), refreshTokens: new Map(),
+    revoked: false, refreshes: 0, logins: 0, waitForSession: null, snapshotUnavailable: false };
+}
+
+async function connect(page, auth = authFixture()) {
   await page.route('**/js/supabase-config.js', route => route.fulfill({
     contentType: 'text/javascript',
     body: 'export const supabaseConfig = ' + JSON.stringify({ url: project, publishableKey: publicKey }),
   }));
   await page.route(project + '/**', async route => {
     const req = route.request();
-    const cors = { 'Access-Control-Allow-Origin': base, 'Access-Control-Allow-Headers': 'content-type, apikey, authorization',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS' };
+    const url = new URL(req.url());
+    const cors = {
+      'Access-Control-Allow-Origin': base,
+      'Access-Control-Allow-Headers': 'content-type, apikey, authorization, x-client-info, x-supabase-api-version',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    };
+    const reply = (status, json) => route.fulfill({ status, json, headers: cors });
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
-    if (req.url().includes('/auth/v1/token')) {
-      return route.fulfill({ status: 200, json: { access_token: 'authorized-owner', refresh_token: 'fixture-refresh', expires_in: 3600 }, headers: cors });
+    const headers = new Headers(await req.allHeaders());
+    const jwt = headers.get('Authorization')?.replace(/^Bearer /, '');
+    const valid = !auth.revoked && auth.accessTokens.has(jwt);
+    if (url.pathname === '/auth/v1/token') {
+      const grant = url.searchParams.get('grant_type');
+      const data = req.postDataJSON();
+      let sessionId;
+      let expiresIn;
+      if (grant === 'password') {
+        auth.logins++;
+        sessionId = randomUUID();
+        expiresIn = auth.expiresIn;
+      } else {
+        sessionId = auth.refreshTokens.get(data.refresh_token);
+        if (auth.revoked || !sessionId) return reply(400, { code: 'refresh_token_not_found', msg: 'Sesión expirada' });
+        auth.refreshes++;
+        auth.refreshTokens.delete(data.refresh_token);
+        expiresIn = 3600;
+      }
+      const payload = { sub: owner, session_id: sessionId, exp: Math.floor(Date.now() / 1000) + expiresIn };
+      const token = encodeJWTPart({ alg: 'HS256', typ: 'JWT' }) + '.' + encodeJWTPart(payload) + '.fixture-signature';
+      const refreshToken = randomUUID();
+      auth.accessTokens.add(token);
+      auth.refreshTokens.set(refreshToken, sessionId);
+      return reply(200, { access_token: token, refresh_token: refreshToken, token_type: 'bearer',
+        expires_in: expiresIn, user: authUser });
     }
-    if (req.url().includes('/auth/v1/logout')) return route.fulfill({ status: 204, headers: cors });
-    const upstreamHeaders = new Headers(await req.allHeaders());
-    upstreamHeaders.set('Origin', origin);
+    if (url.pathname === '/auth/v1/logout') {
+      return route.fulfill({ status: 204, headers: cors });
+    }
+    if (url.pathname === '/auth/v1/user') {
+      return valid ? reply(200, authUser) : reply(401, { code: 'session_not_found', msg: 'Sesión inválida' });
+    }
+    const data = req.postDataJSON();
+    if (data?.action === 'session' && auth.waitForSession) await auth.waitForSession;
+    if (data?.action === 'session' && auth.snapshotUnavailable) return reply(503, { error: 'unavailable' });
+    if (valid) headers.set('Authorization', 'Bearer authorized-owner');
+    headers.set('Origin', origin);
     const result = await db.handle(new Request(req.url(), { method: req.method(),
-      headers: upstreamHeaders, body: req.postData() }));
+      headers, body: req.postData() }));
     return route.fulfill({ status: result.status, body: await result.text(), headers: { ...cors, 'Content-Type': 'application/json' } });
   });
 }
@@ -131,6 +181,161 @@ async function verifyDownloads(page) {
   }
 }
 
+async function retainedSessionTests() {
+  const authState = authFixture();
+  const profile = join(temporary, 'persisted-browser');
+  const options = { executablePath, locale: 'es-CO' };
+  let context = await chromium.launchPersistentContext(profile, options);
+  const openStorage = async page => {
+    await gear(page).click();
+    await storage(page).click();
+  };
+
+  try {
+    const first = context.pages()[0];
+    await connect(first, authState);
+    await first.goto(base + '/MonitorCardiaco/');
+    await auth(first);
+    const savedTheme = first.waitForResponse(response => response.url().endsWith('/functions/v1/monitor')
+      && response.request().postDataJSON()?.action === 'theme');
+    await first.getByLabel('Apariencia').selectOption('light');
+    assert.equal((await savedTheme).status(), 200);
+
+    const storageData = await first.evaluate(key => ({
+      keys: Object.keys(localStorage),
+      session: JSON.parse(localStorage.getItem(key)),
+      sessionStorageKeys: Object.keys(sessionStorage),
+    }), authStorage);
+    assert.deepEqual(storageData.keys.sort(), [authStorage, 'monitor-cardiaco.theme'].sort());
+    assert.deepEqual(storageData.sessionStorageKeys, []);
+    assert(storageData.session.access_token && storageData.session.refresh_token);
+    assert.equal(Object.hasOwn(storageData.session, 'user'), false);
+    assert(!JSON.stringify(storageData).includes(authUser.email));
+    assert(!JSON.stringify(storageData).includes('isolated-fixture'));
+    assert(!JSON.stringify(storageData).includes('fixture-token'));
+
+    // Hold the authorized snapshot while reopening the tab.
+    let release;
+    authState.waitForSession = new Promise(resolve => { release = resolve; });
+    await first.close();
+    const reopened = await context.newPage();
+    await connect(reopened, authState);
+    await reopened.goto(base + '/MonitorCardiaco/');
+    await openStorage(reopened);
+    assert.equal(await get(reopened, 'cloud-status').textContent(), 'Comprobando la sesión…');
+    assert(await get(reopened, 'cloud-login').isHidden());
+    release();
+    authState.waitForSession = null;
+    await get(reopened, 'cloud-content').waitFor();
+    assert(await get(reopened, 'danger-zone').isVisible());
+    assert.equal(await reopened.getByLabel('Apariencia').inputValue(), 'light');
+    assert.equal(await get(reopened, 'device-selection').getByText('Dispositivo de revisión').count(), 1);
+    assert.equal(authState.logins, 1);
+    await context.close();
+
+    // Reopen the browser with the same on-disk profile.
+    context = await chromium.launchPersistentContext(profile, options);
+    const primary = context.pages()[0];
+    await connect(primary, authState);
+    await primary.goto(base + '/MonitorCardiaco/');
+    await openStorage(primary);
+    await get(primary, 'cloud-content').waitFor();
+    assert.equal(authState.logins, 1);
+
+    authState.snapshotUnavailable = true;
+    await primary.reload();
+    await openStorage(primary);
+    await get(primary, 'cloud-retry').waitFor();
+    assert(await get(primary, 'cloud-login').isHidden());
+    assert(await primary.evaluate(key => localStorage.getItem(key) !== null, authStorage));
+    authState.snapshotUnavailable = false;
+    await get(primary, 'cloud-retry').click();
+    await get(primary, 'cloud-content').waitFor();
+    assert.equal(authState.logins, 1);
+
+    const peer = await context.newPage();
+    // Exercise the storage-event fallback used without BroadcastChannel.
+    await peer.addInitScript(() => { window.BroadcastChannel = undefined; });
+    await connect(peer, authState);
+    await peer.goto(base + '/MonitorCardiaco/');
+    await openStorage(peer);
+    await get(peer, 'cloud-content').waitFor();
+    await peer.getByRole('button', { name: 'Añadir dispositivo' }).click();
+    await get(peer, 'device-form').getByLabel('API Token de Ubidots').fill('fixture-ephemeral-input');
+    await get(primary, 'cloud-logout').click();
+    for (const tab of [primary, peer]) {
+      await tab.getByRole('button', { name: 'Iniciar sesión' }).waitFor();
+      assert.equal(await tab.evaluate(key => localStorage.getItem(key), authStorage), null);
+      assert.equal(await get(tab, 'device-selection').locator('option').count(), 1);
+      assert(await get(tab, 'cloud-content').isHidden());
+      assert.equal(await get(tab, 'device-form').locator('input[name="token"]').inputValue(), '');
+    }
+    await primary.getByLabel('Correo electrónico').fill(authUser.email);
+    await primary.getByLabel('Contraseña de la cuenta').fill('isolated-fixture');
+    await primary.getByRole('button', { name: 'Iniciar sesión' }).click();
+    await get(peer, 'cloud-content').waitFor();
+    assert.equal(await get(peer, 'device-selection').getByText('Dispositivo de revisión').count(), 1);
+    assert.equal(authState.logins, 2);
+  } finally {
+    await context.close();
+  }
+}
+
+async function refreshAndRevocationTests() {
+  const authState = authFixture(150);
+  const context = await browser.newContext({ locale: 'es-CO' });
+  try {
+    const page = await context.newPage();
+    await page.clock.install();
+    await connect(page, authState);
+    await page.goto(base + '/MonitorCardiaco/');
+    await auth(page);
+    const firstRefreshToken = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).refresh_token, authStorage);
+    await page.clock.fastForward(75000);
+    await page.waitForFunction(([key, previous]) => JSON.parse(localStorage.getItem(key))?.refresh_token !== previous,
+      [authStorage, firstRefreshToken]);
+    assert.equal(authState.refreshes, 1);
+    assert.equal(authState.logins, 1);
+
+    const expireAccessToken = () => page.evaluate(key => {
+      const session = JSON.parse(localStorage.getItem(key));
+      session.expires_at = Math.floor(Date.now() / 1000) - 10;
+      localStorage.setItem(key, JSON.stringify(session));
+    }, authStorage);
+    await expireAccessToken();
+    await page.reload();
+    await gear(page).click();
+    await storage(page).click();
+    await get(page, 'cloud-content').waitFor();
+    assert.equal(authState.refreshes, 2);
+    assert.equal(authState.logins, 1);
+
+    // A revoked refresh token must return to signed-out state on startup.
+    authState.revoked = true;
+    await expireAccessToken();
+    await page.reload();
+    await gear(page).click();
+    await storage(page).click();
+    await page.getByRole('button', { name: 'Iniciar sesión' }).waitFor();
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), authStorage), null);
+    assert.equal(await get(page, 'device-selection').locator('option').count(), 1);
+    assert(await get(page, 'danger-zone').isHidden());
+
+    // Also clear a session rejected by the server before its local expiry.
+    authState.revoked = false;
+    await page.getByLabel('Correo electrónico').fill(authUser.email);
+    await page.getByLabel('Contraseña de la cuenta').fill('isolated-fixture');
+    await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+    await get(page, 'cloud-content').waitFor();
+    authState.revoked = true;
+    await get(page, 'storage-refresh').click();
+    await page.getByRole('button', { name: 'Iniciar sesión' }).waitFor();
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), authStorage), null);
+  } finally {
+    await context.close();
+  }
+}
+
 try {
   const offline = await browser.newPage();
   const offlineErrors = [];
@@ -154,6 +359,10 @@ try {
   assert.equal(await offline.locator('[data-monitor="device"]').textContent(), 'Local');
   assert.deepEqual(offlineErrors, []);
   await offline.close();
+  await retainedSessionTests();
+  console.log('Sesión persistente tras cerrar pestaña y navegador; cierre sincronizado y limpieza de datos comprobados.');
+  await refreshAndRevocationTests();
+  console.log('Renovación automática en segundo plano y eliminación de sesión revocada comprobadas.');
 
   for (const [key, options, screenshot] of [
     ['pc', { viewport: { width: 1440, height: 900 } }, true],
@@ -186,6 +395,12 @@ try {
     await get(page, 'close-settings').click();
 
     await auth(page);
+    await page.reload();
+    await gear(page).click();
+    await storage(page).click();
+    await get(page, 'cloud-content').waitFor({ state: 'visible' });
+    assert(await get(page, 'cloud-login').isHidden());
+    await get(page, 'storage-metrics').locator('dd').first().waitFor();
     if (key === 'pc') {
       await appearance.selectOption('dark');
       await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');

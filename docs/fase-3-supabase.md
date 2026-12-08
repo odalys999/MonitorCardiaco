@@ -2,9 +2,13 @@
 
 ## Arquitectura
 
-El frontend es estático. Supabase Auth inicia una sesión en memoria y la Edge Function `monitor` valida el token de usuario con Auth antes de utilizar operaciones privadas. La cuenta recupera sus dispositivos guardados al autenticarse. Sin Supabase o sin sesión, el registro temporal de dispositivos de la Fase 2 sigue disponible.
+El frontend es estático. El SDK oficial de Supabase Auth restaura y renueva la sesión con `persistSession` y `autoRefreshToken`. La Edge Function `monitor` valida el token de usuario con Auth antes de utilizar operaciones privadas. Al restaurar una sesión, el frontend vuelve a pedir los dispositivos, la apariencia y los permisos de la cuenta. Sin Supabase o sin sesión, el registro temporal de dispositivos de la Fase 2 sigue disponible.
 
-Las credenciales de cada dispositivo se cifran en el servidor con AES-256-GCM, un nonce aleatorio y una clave derivada mediante HKDF. La detección de tokens duplicados utiliza un HMAC independiente por cuenta. El token original no se devuelve al navegador. El acceso de cuenta está limitado a sus propios dispositivos y la administración destructiva requiere una inscripción explícita como administrador. El navegador conserva de forma duradera solo la preferencia de apariencia. Las sesiones y los resultados de consultas permanecen en memoria.
+Las credenciales de cada dispositivo se cifran en el servidor con AES-256-GCM, un nonce aleatorio y una clave derivada mediante HKDF. La detección de tokens duplicados utiliza un HMAC independiente por cuenta. El token original no se devuelve al navegador. El acceso de cuenta está limitado a sus propios dispositivos y la administración destructiva requiere una inscripción explícita como administrador y su contraseña adicional.
+
+El navegador conserva los tokens de sesión de Supabase Auth y la preferencia de apariencia en almacenamiento local. El perfil y los resultados de consultas se mantienen en memoria. La sesión persistente utiliza los tokens del SDK, sin guardar el correo y la contraseña para autenticar de nuevo. El cierre voluntario elimina la sesión local, sincroniza el cambio entre pestañas y limpia los datos de cuenta en la interfaz. En navegadores que bloquean el almacenamiento persistente, la sesión puede durar solo mientras la página esté abierta. [Sesiones en Supabase Auth](https://supabase.com/docs/guides/auth/sessions)
+
+El sitio estático incluye una distribución local de `@supabase/auth-js` 2.120.0 con `tslib` 2.8.1. El archivo de licencias está en `assets/vendor/supabase-auth-LICENSE.txt`.
 
 | Esquema y recurso | Contenido |
 | --- | --- |
