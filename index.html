@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0e15">
+  <title>Monitor Cardíaco</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/icons/heart.svg">
+  <link rel="stylesheet" href="./css/styles.css">
+  <link rel="stylesheet" href="./css/responsive.css">
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="page-width topbar-inner">
+      <div class="brand">
+        <span class="brand-icon">
+          <svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#heart"></use></svg>
+        </span>
+        <span>Monitor Cardíaco</span>
+      </div>
+      <div class="topbar-actions">
+        <span class="status-pill"><span class="status-dot" aria-hidden="true"></span><span data-monitor="status">Esperando datos</span></span>
+        <button class="icon-button" id="open-settings" type="button" aria-label="Configuración" aria-haspopup="dialog" title="Configuración">
+          <svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#settings"></use></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-width dashboard">
+    <div class="page-heading">
+      <h1>Monitor en tiempo real</h1>
+      <p>Frecuencia cardíaca y señal óptica del sensor.</p>
+    </div>
+
+    <section class="monitor" aria-labelledby="measurement-title">
+      <div class="monitor-header">
+        <div>
+          <h2 class="measurement-title" id="measurement-title">
+            <svg class="icon measurement-icon" aria-hidden="true"><use href="./assets/icons/interface.svg#heart"></use></svg>
+            Frecuencia cardíaca
+          </h2>
+          <div class="measurement">
+            <span class="measurement-value" data-monitor="bpm">--</span>
+            <span class="measurement-unit">BPM</span>
+          </div>
+        </div>
+        <div class="measurement-meta">
+          <p class="measurement-status"><span class="status-dot" aria-hidden="true"></span><span data-monitor="status">Esperando datos</span></p>
+          <p>Última medición <span data-monitor="updated">Sin datos</span></p>
+        </div>
+      </div>
+
+      <figure class="chart">
+        <figcaption class="chart-caption">
+          <svg class="icon chart-icon" aria-hidden="true"><use href="./assets/icons/interface.svg#signal"></use></svg>
+          <span>Señal PPG</span>
+        </figcaption>
+        <div class="chart-area">
+          <svg class="chart-trace" viewBox="0 0 1000 300" preserveAspectRatio="none" aria-hidden="true">
+            <polyline id="ppg-trace" vector-effect="non-scaling-stroke"></polyline>
+          </svg>
+          <div class="chart-empty">
+            <span class="empty-icon">
+              <svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#signal-off"></use></svg>
+            </span>
+            <p>Sin señal PPG</p>
+            <p>Las muestras del sensor aparecerán aquí.</p>
+          </div>
+        </div>
+      </figure>
+    </section>
+
+    <dl class="summary" aria-label="Información del monitor">
+      <div class="summary-item">
+        <div class="summary-icon"><svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#device"></use></svg></div>
+        <div>
+          <dt>Dispositivo</dt>
+          <dd data-monitor="device">Sin identificar</dd>
+        </div>
+      </div>
+      <div class="summary-item">
+        <div class="summary-icon"><svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#antenna"></use></svg></div>
+        <div>
+          <dt>Recepción de datos</dt>
+          <dd data-monitor="status">Esperando datos</dd>
+        </div>
+      </div>
+      <div class="summary-item">
+        <div class="summary-icon"><svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#cloud"></use></svg></div>
+        <div>
+          <dt>Ubidots</dt>
+          <dd data-monitor="platform">Sin configurar</dd>
+        </div>
+      </div>
+      <div class="summary-item">
+        <div class="summary-icon"><svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#clock"></use></svg></div>
+        <div>
+          <dt>Última actualización</dt>
+          <dd data-monitor="updated">Sin datos</dd>
+        </div>
+      </div>
+    </dl>
+  </main>
+
+  <dialog class="settings" id="settings" aria-labelledby="settings-title" aria-describedby="settings-description">
+    <div class="settings-content">
+      <div class="settings-header">
+        <h2 id="settings-title">Configuración</h2>
+        <button class="icon-button" id="close-settings" type="button" aria-label="Cerrar configuración" autofocus>
+          <svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#close"></use></svg>
+        </button>
+      </div>
+      <p class="settings-notice" id="settings-description">
+        <svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#info"></use></svg>
+        <span>La integración con Ubidots todavía no está disponible. Los ajustes de conexión se habilitarán en una fase posterior.</span>
+      </p>
+      <fieldset class="settings-fields" disabled>
+        <legend class="sr-only">Ajustes de conexión con Ubidots</legend>
+        <label>
+          API Token de Ubidots
+          <input type="password" placeholder="API Token" autocomplete="off" spellcheck="false">
+        </label>
+        <label>
+          Dispositivo
+          <select><option value="">Seleccionar dispositivo</option></select>
+        </label>
+        <label>
+          Variable de frecuencia cardíaca
+          <select><option value="">Seleccionar variable de BPM</option></select>
+        </label>
+        <label>
+          Variable de señal PPG
+          <select><option value="">Seleccionar variable de PPG</option></select>
+        </label>
+        <button class="connect-button" type="button" disabled>Conectar</button>
+      </fieldset>
+    </div>
+  </dialog>
+</body>
+</html>

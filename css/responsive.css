@@ -1,0 +1,57 @@
+@media (max-width: 840px) {
+  .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 600px) {
+  .topbar-inner { min-height: 60px; }
+  .topbar-actions { gap: 8px; }
+  .brand { gap: 8px; font-size: 14px; }
+  .brand-icon { width: 30px; height: 30px; }
+  .brand-icon .icon { width: 17px; height: 17px; }
+  .status-pill { gap: 5px; padding-inline: 7px; font-size: 11px; }
+  .status-pill .status-dot { width: 6px; height: 6px; }
+  .dashboard { padding-top: 24px; }
+  .page-heading { margin-bottom: 17px; }
+  .monitor { padding: 16px; border-radius: 13px; }
+  .monitor-header { margin-bottom: 17px; }
+  .measurement-meta { font-size: 12px; }
+  .measurement-unit { font-size: 13px; }
+  .chart-area { min-height: clamp(220px, 39vh, 345px); }
+  .summary { gap: 8px; margin-top: 10px; }
+  .summary-item { gap: 8px; padding: 10px; }
+  .summary-icon { width: 30px; height: 30px; }
+  .summary-icon .icon { width: 16px; height: 16px; }
+  .summary dt { font-size: 11px; }
+  .summary dd { font-size: 13px; }
+  .settings-content { padding: 16px; }
+}
+
+@media (max-width: 380px) {
+  .topbar-inner { gap: 6px; }
+  .brand { gap: 5px; }
+
+  .monitor-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 9px;
+  }
+
+  .measurement-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 13px;
+  }
+
+  .summary-item { gap: 7px; padding-inline: 8px; }
+  .summary-icon { width: 26px; height: 26px; }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .dashboard { padding-top: 18px; }
+  .page-heading { margin-bottom: 14px; }
+  .chart-area { min-height: max(180px, 52vh); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-button { transition: none; }
+}
