@@ -2,7 +2,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test codec.test.mjs storage.test.mjs",
+    "test": "node --test codec.test.mjs storage.test.mjs ubidots.test.mjs",
     "benchmark": "node --expose-gc benchmark.mjs",
     "browser": "node browser.mjs"
   },

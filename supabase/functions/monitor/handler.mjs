@@ -1,5 +1,6 @@
 import { decodeBlock, encodeBlock, gzip, gunzip, hash, limitedBytes, originalSize, timestamp, validValue } from './codec.mjs';
 import { encryptToken, equalSecret, verifyPassword } from './security.mjs';
+import { createUbidots, UbidotsError } from './ubidots.mjs';
 
 const bucket = 'monitor-history';
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -77,8 +78,8 @@ export function createHandler(config, fetcher = fetch) {
   const serviceHeaders = { apikey: serviceKey, Authorization: 'Bearer ' + serviceKey };
   const originList = new Set(origins);
 
-  async function rpc(subject, write, action, args = {}) {
-    const response = await fetcher(url + '/rest/v1/rpc/monitor_' + (write ? 'write' : 'read'), {
+  async function database(method, subject, action, args) {
+    const response = await fetcher(url + '/rest/v1/rpc/monitor_' + method, {
       method: 'POST', headers: { ...serviceHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ subject, action, args }),
     });
@@ -87,6 +88,9 @@ export function createHandler(config, fetcher = fetch) {
     if (result.error) throw new RequestError(result.error);
     return result;
   }
+  const rpc = (subject, write, action, args = {}) => database(write ? 'write' : 'read', subject, action, args);
+  const ubidotsDatabase = (subject, action, args = {}) => database('ubidots', subject, action, args);
+  const ubidots = createUbidots(fetcher, ubidotsDatabase, config.tokenKey, config.ubidots);
 
   async function who(request) {
     const auth = request.headers.get('Authorization') ?? '';
@@ -192,11 +196,26 @@ export function createHandler(config, fetcher = fetch) {
     return { rows: rows.slice(0, end), next, revision: data.revision };
   }
 
-  async function dispatch(subject, action, input) {
+  async function dispatch(subject, action, input, signal) {
     switch (action) {
       case 'session':
+        return { ...await rpc(subject, false, action), ubidots: await ubidotsDatabase(subject, 'list') };
       case 'statistics':
         return rpc(subject, false, action);
+      case 'connect-ubidots': {
+        const device = input.device == null ? null : uuid(input.device);
+        const name = label(input.name, 80);
+        const token = label(input.token, 2048);
+        check(/^[!-~]+$/.test(token));
+        const credentials = await encryptToken(token, subject, config.tokenKey);
+        return ubidots.connect(subject, { device, name, token, credentials }, signal);
+      }
+      case 'validate-ubidots':
+        return ubidots.validate(subject, uuid(input.device), signal);
+      case 'rename-device':
+        return ubidotsDatabase(subject, 'rename', { device: uuid(input.device), name: label(input.name, 80) });
+      case 'sync-ubidots':
+        return ubidots.sync(subject, uuid(input.device), input.snapshot === true);
       case 'variables':
         return rpc(subject, false, 'variables', { device: uuid(input.device) });
       case 'history':
@@ -316,8 +335,16 @@ export function createHandler(config, fetcher = fetch) {
         check(input.action === 'ingest', 'action');
         return json(await ingest(request, input));
       }
-      return json(await dispatch(subject, input.action, input));
+      return json(await dispatch(subject, input.action, input, request.signal));
     } catch (error) {
+      if (error instanceof UbidotsError) {
+        const status = {
+          ubidots_device: 404, ubidots_credentials: 403, ubidots_ambiguous: 409,
+          ubidots_changed: 409, ubidots_wait: 409, ubidots_unconfirmed: 422,
+          ubidots_permission: 403, ubidots_rate: 429,
+        }[error.code] ?? 502;
+        return json({ error: error.code, retryAfter: error.retryAfter }, status);
+      }
       const code = error instanceof RequestError ? error.code : 'unavailable';
       return json({ error: code }, errorStatus[code] ?? 503);
     }

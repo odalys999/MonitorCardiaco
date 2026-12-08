@@ -1,4 +1,4 @@
-export function initializeSettings(devices, saveDevice) {
+export function initializeSettings(devices, saveDevice, validateDevice) {
   const dialog = document.querySelector('#settings');
   const openButton = document.querySelector('#open-settings');
   const closeButton = document.querySelector('#close-settings');
@@ -6,16 +6,20 @@ export function initializeSettings(devices, saveDevice) {
   const deviceStatus = document.querySelector('#selected-device-status');
   const addButton = document.querySelector('#add-device');
   const editButton = document.querySelector('#edit-device');
+  const validateButton = document.querySelector('#validate-device');
   const cancelButton = document.querySelector('#cancel-device');
+  const editor = document.querySelector('#device-editor');
   const form = document.querySelector('#device-form');
   const heading = document.querySelector('#device-form-title');
   const tokenHint = document.querySelector('#token-hint');
   const error = document.querySelector('#device-form-error');
-  const { deviceName, deviceLabel, token, variable1, variable2, variable3 } = form.elements;
-  const variableFields = [variable1, variable2, variable3];
+  const feedback = document.querySelector('#device-connection-status');
+  const { deviceName, token } = form.elements;
+  const tokenField = document.querySelector('#ubidots-token-field');
   let editingId = null;
-  let formVersion = 0;
-  const saveButton = form.querySelector('[type=submit]');
+  let online = false;
+  let operation;
+  const saveButton = document.querySelector('#save-device');
 
   function renderDevices() {
     const selected = devices.selected();
@@ -24,16 +28,20 @@ export function initializeSettings(devices, saveDevice) {
     selection.value = selected?.id ?? '';
     selection.disabled = options.length === 0;
     editButton.disabled = !selected;
-    deviceStatus.textContent = selected?.status
-      ?? (options.length ? 'Selecciona un dispositivo para ver su estado.' : 'Sin dispositivos registrados.');
+    validateButton.hidden = !online || !selected?.connected || !editor.hidden;
+    deviceStatus.textContent = selected ? [selected.connected && selected.label, selected.status, selected.detail].filter(Boolean).join(' · ')
+      : (options.length ? 'Selecciona un dispositivo para ver su estado.' : 'Sin dispositivos registrados.');
   }
 
   function hideForm() {
-    formVersion++;
+    operation?.abort();
+    operation = null;
+    saveButton.disabled = validateButton.disabled = false;
     form.reset();
-    form.hidden = true;
-    error.textContent = '';
+    editor.hidden = true;
+    error.textContent = feedback.textContent = '';
     editingId = null;
+    renderDevices();
   }
 
   function showForm(device) {
@@ -41,14 +49,18 @@ export function initializeSettings(devices, saveDevice) {
     editingId = device?.id ?? null;
     heading.textContent = editingId ? 'Editar dispositivo' : 'Añadir dispositivo';
     deviceName.value = device?.name ?? '';
-    deviceLabel.value = device?.label ?? '';
-    token.required = !editingId;
-    tokenHint.textContent = editingId ? 'Deja este campo vacío para conservar el token actual.' : '';
-    variableFields.forEach((field, index) => {
-      field.value = device?.variables[index].label ?? '';
-    });
-    form.hidden = false;
+    tokenField.hidden = !online;
+    token.required = online && !editingId;
+    tokenHint.hidden = !online || !editingId;
+    tokenHint.textContent = 'Deja el token vacío para cambiar solo el nombre.';
+    saveButton.textContent = !online || editingId ? 'Guardar dispositivo' : 'Conectar dispositivo';
+    editor.hidden = false;
+    renderDevices();
     deviceName.focus();
+  }
+
+  function progress(message, signal) {
+    if (!signal.aborted) feedback.textContent = message;
   }
 
   openButton.addEventListener('click', () => dialog.showModal());
@@ -66,8 +78,9 @@ export function initializeSettings(devices, saveDevice) {
   });
 
   selection.addEventListener('change', () => {
+    const id = selection.value;
     hideForm();
-    devices.select(selection.value);
+    devices.select(id);
   });
   addButton.addEventListener('click', () => showForm(null));
   editButton.addEventListener('click', () => showForm(devices.selected()));
@@ -78,28 +91,49 @@ export function initializeSettings(devices, saveDevice) {
   });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const submittedVersion = formVersion;
+    if (operation) return;
+    operation = new AbortController();
+    const { signal } = operation;
     saveButton.disabled = true;
-    const message = await saveDevice({
+    error.textContent = '';
+    const credential = token.value.trim();
+    const name = deviceName.value.trim();
+    token.value = '';
+    const result = await saveDevice({
       id: editingId,
-      name: deviceName.value.trim(),
-      label: deviceLabel.value.trim(),
-      token: token.value.trim(),
-      variables: variableFields.map(field => field.value.trim()),
-    });
+      name,
+      token: credential,
+    }, signal, message => progress(message, signal));
+    if (signal.aborted) return;
+    operation = null;
     saveButton.disabled = false;
-    if (submittedVersion !== formVersion) return;
+    feedback.textContent = '';
 
-    if (message) {
-      error.textContent = message;
+    if (result.message) {
+      error.textContent = result.message;
       return;
     }
 
     hideForm();
+    if (result.label) {
+      feedback.textContent = `${name} · ${result.label}. Dispositivo conectado correctamente.`;
+    }
     selection.focus();
+  });
+  validateButton.addEventListener('click', async () => {
+    const selected = devices.selected();
+    if (!selected?.connected || operation) return;
+    operation = new AbortController();
+    const { signal } = operation;
+    validateButton.disabled = true;
+    const result = await validateDevice(selected.id, signal, message => progress(message, signal));
+    if (signal.aborted) return;
+    operation = null;
+    validateButton.disabled = false;
+    feedback.textContent = result.message || `${selected.name} · ${result.label}. Conexión verificada.`;
   });
 
   devices.subscribe(renderDevices);
   renderDevices();
-  return { resetDeviceForm: hideForm };
+  return { resetDeviceForm: hideForm, setOnline(value) { online = value; renderDevices(); } };
 }

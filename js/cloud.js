@@ -16,6 +16,18 @@ const messages = {
   device: 'El dispositivo ya no está disponible.',
   input: 'Revisa los datos ingresados.',
   origin: 'El origen de esta página no está autorizado en Supabase.',
+  ubidots_device: 'El token no permitió identificar ninguno de los medidores configurados.',
+  ubidots_credentials: 'Ubidots rechazó las credenciales del dispositivo.',
+  ubidots_permission: 'El token de Ubidots no tiene permiso de lectura para el dispositivo.',
+  ubidots_ambiguous: 'El token permite acceder a varios medidores. Usa un token individual con lectura de un solo medidor.',
+  ubidots_unconfirmed: 'Ubidots no devolvió evidencia suficiente para identificar un solo medidor con este token.',
+  ubidots_changed: 'El token guardado identifica ahora a otro medidor. Revisa las credenciales desde Editar dispositivo.',
+  ubidots_wait: 'El medidor está sincronizando datos. Vuelve a intentar la validación más tarde.',
+  ubidots_connection: 'No se pudo conectar con Ubidots. Intenta de nuevo más tarde.',
+  ubidots_rate: 'Se alcanzó el límite de solicitudes de Ubidots. Espera antes de volver a intentar.',
+  ubidots_data: 'Ubidots devolvió datos en un formato inesperado.',
+  ubidots_conflict: 'Ubidots devolvió valores distintos para la misma variable y marca de tiempo.',
+  ubidots_duplicate: 'Este dispositivo de Ubidots ya está conectado a la cuenta.',
   unavailable: 'No se pudo completar la solicitud a Supabase.',
 };
 
@@ -153,7 +165,11 @@ export function createCloudClient(settings = supabaseConfig) {
         // Supabase clears the device locally even if it cannot revoke it over the network.
         void client.signOut().catch(() => {});
       }
-      if (!response.ok) throw new Error(result.error ?? 'unavailable');
+      if (!response.ok) {
+        const error = new Error(result.error ?? 'unavailable');
+        if (Number.isInteger(result.retryAfter)) error.retryAfter = result.retryAfter;
+        throw error;
+      }
       return result;
     },
   };

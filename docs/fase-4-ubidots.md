@@ -1,0 +1,41 @@
+# Fase 4 · Integración con Ubidots STEM
+
+## Conectar un dispositivo
+
+1. Inicia sesión en **Configuración → Cuenta**.
+2. En **Dispositivos → Añadir dispositivo**, introduce el nombre personalizado y el token individual con permiso **Retrieve data**. Pulsa **Conectar dispositivo**. El servidor identifica un único medidor y la interfaz muestra su nombre y el medidor detectado.
+3. Selecciona el dispositivo que quieres ver. El monitor asocia `bpm`, `beat` y `ppg` internamente. Las tres series se sincronizan también para los dispositivos conectados que no estén seleccionados.
+4. Deja el token vacío al editar si solo quieres cambiar el nombre. Proporcionar uno nuevo repite la detección. **Volver a validar** usa la credencial cifrada ya guardada y conserva el vínculo existente. Si en ese momento hay una sincronización o una espera corta, el navegador realiza un único reintento de validación después de la espera.
+
+### Cómo se confirma el medidor
+
+La lista interna contiene `medidor1`, `medidor2` y `medidor3`. Puede ampliarse editando `supabase/functions/monitor/ubidots-detection.mjs`. Por cada entrada, el servidor consulta primero los metadatos v2.0 del dispositivo por label y después solicita como máximo el último punto de cada una de sus tres variables con los endpoints v1.6. Una muestra válida confirma que el token tiene lectura de esa serie. Una lista vacía solo confirma el dispositivo cuando se obtiene también el ID y el label correspondientes en los metadatos. Cuando los metadatos identifican el medidor y declaran cero variables, las tres respuestas de variable ausente permiten registrarlo en «Esperando datos».
+
+Si más de un medidor queda confirmado, o falta evidencia para distinguir de forma segura un único medidor, el registro se detiene. Una respuesta 401 indica rechazo de credenciales y una 403 indica falta de permiso en esa ruta. Si el proveedor oculta la autorización de un medidor mediante 404, se informa que no pudo identificarse. Si los metadatos están restringidos y el dispositivo aún no ofrece muestras, hará falta que Ubidots exponga una prueba de lectura antes de poder registrarlo. La detección mantiene al menos 1,1 segundos entre solicitudes de una misma operación, tiene un plazo de 35 segundos y admite un reintento en total por fallos transitorios. Las respuestas 429 devuelven `Retry-After`.
+
+Las consultas puntuales de los endpoints de datos están autenticadas. La función no usa el listado global de dispositivos. La documentación de tokens individuales confirma la lectura con **Retrieve data** y enumera una licencia IoT Entrepreneur o superior para la gestión de esos tokens. La compatibilidad de los tres tokens STEM de esta cuenta y los códigos que devuelvan para otros medidores requieren una prueba con las credenciales reales del propietario. [Tokens por dispositivo](https://help.ubidots.com/en/articles/3832305-security-managing-device-tokens) · [Metadatos de un dispositivo](https://docs.ubidots.com/reference/get-device) · [Lectura de mediciones](https://docs.ubidots.com/v1.6/reference/get-variable-data)
+
+El navegador envía el token solo al servidor autenticado al conectar o reemplazar credenciales. El campo está enmascarado y se limpia al enviar, cerrar o perder la sesión. El servidor usa HTTPS hacia `industrial.api.ubidots.com`, manda el token en `X-Auth-Token`, rechaza redirecciones y reutiliza `MONITOR_TOKEN_KEY` para cifrar las credenciales por cuenta. El token individual se obtiene de Ubidots y se introduce en la aplicación; no hace falta un secreto global de Ubidots ni pegar tokens en el SQL Editor.
+
+## Monitor, almacenamiento y límites
+
+- BPM muestra el valor más reciente recibido. BEAT enciende el indicador si su última muestra reciente vale 1. PPG dibuja puntos reales con espaciado temporal; no rellena huecos ni modela una onda continua. La fecha corresponde a la medición más reciente conocida por el monitor. Se conserva el historial binario y las exportaciones CSV y XLSX.
+- Las consultas se hacen en rondas mientras la página está visible y hay una sesión válida. El intervalo inicial entre rondas es provisional y está en `js/ubidots.js`. El servidor aplica una reserva por dispositivo, evita rondas simultáneas y separa en al menos 1,1 segundos las solicitudes de una misma operación a Ubidots. Una respuesta 429 respeta `Retry-After` y las interrupciones aplican espera escalonada. La aplicación no controla las otras integraciones ni el tráfico del ESP32.
+- Los cursores se guardan por dispositivo y variable. Cada ronda lee hasta 30 puntos por variable y, durante la recuperación, conserva los límites y la posición para seguir en la próxima. La primera sincronización consulta hasta 31 días hacia atrás, dentro de lo que Ubidots aún entregue. Una superposición de dos minutos tolera retrasos cortos de publicación. Las llegadas tardías más antiguas que esa superposición pueden requerir recuperación manual. Las colisiones con valores distintos en la misma variable y milisegundo se señalan y conservan el valor ya almacenado; la serie requiere revisión antes de avanzar ese lote.
+- Se conserva el texto numérico original de la respuesta. La marca de tiempo de Ubidots se convierte de milisegundos a microsegundos mediante aritmética entera. El guardado aplica las reglas que impiden reimportar rangos eliminados y prefijos archivados. La supresión de datos de Ubidots se mantiene por cuenta y label, inclusive al volver a conectar con otro token.
+- Al cerrar o dejar en segundo plano la página se detienen las nuevas rondas del navegador. Una solicitud que ya llegó al servidor puede terminar. Al volver, la página recupera el atraso dentro de la retención disponible. La captura continua con la página cerrada requiere un proceso de servidor autorizado aparte. El archivado automático de la fase anterior está en su rama independiente.
+
+STEM documenta 3 dispositivos, hasta 10 variables por dispositivo, 4.000 puntos enviados por día, 500.000 puntos extraídos por día, retención de un mes y un límite de 1 solicitud por segundo. Con tres variables en cada uno de tres dispositivos, registrar las nueve variables a 1 Hz produciría 777.600 puntos diarios de ingreso. Una ronda por minuto con tres dispositivos y páginas de 30 puntos da una cota teórica de 388.800 puntos leídos al día y 133.920 invocaciones de sincronización de Edge en 31 días para una página, antes de contar otras operaciones y otros navegadores. Antes de fijar una frecuencia hay que medir el ritmo de transmisión del ESP32 y el uso combinado de la cuenta. La cadencia provisional de la aplicación no cambia los límites del firmware ni el plan. [Límites de Ubidots STEM](https://help.ubidots.com/en/articles/639806-plans-billing-what-is-the-difference-between-ubidots-and-ubidots-stem) · [Cuota de solicitudes STEM](https://help.ubidots.com/en/articles/636666-how-many-dots-can-i-send-with-ubidots-stem) · [Cuota Edge de Supabase](https://supabase.com/docs/guides/functions/pricing)
+
+## Preparación para una publicación autorizada
+
+1. Aplicar solo [la migración incremental de Ubidots](../supabase/migrations/202612080003_monitor_ubidots.sql) al proyecto ya instalado. Crea una tabla privada con RLS y una RPC con ejecución limitada a `service_role`. Conserva la migración base, las políticas de Storage y los secretos.
+2. Actualizar la Edge Function `monitor` con `index.ts`, `handler.mjs`, `codec.mjs`, `security.mjs`, `ubidots.mjs` y `ubidots-detection.mjs`. Mantener la autenticación interna de Supabase Auth y el CORS del origen desplegado. Publicar el frontend después de comprobar la compatibilidad de la función actualizada.
+3. Validar uno de los tokens individuales reales con permiso de lectura desde la aplicación. Comprobar la detección automática, las tres variables, la recepción, el historial y la presencia o ausencia de muestras PPG suficientes. Repetir para cada dispositivo e inspeccionar uso de API, almacenamiento y transferencia antes de ajustar la cadencia.
+
+```sh
+npm test --prefix tests
+CHROMIUM_PATH=/usr/bin/chromium npm run browser --prefix tests
+```
+
+Las pruebas se ejecutan con PostgreSQL aislado y un proveedor HTTPS simulado. La matriz de navegador usa perfiles emulados. La validación con hardware y credenciales reales requiere autorización de publicación y una cuenta con los permisos de lectura adecuados.

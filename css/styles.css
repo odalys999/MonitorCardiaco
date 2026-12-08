@@ -560,3 +560,9 @@ button, input, select { font: inherit; }
 .summary-item > div { min-width: 0; }
 .summary dd { overflow-wrap: anywhere; }
 [data-receiving="true"] .status-dot { background: var(--green); }
+
+#beat-indicator { display: flex; align-items: center; gap: 7px; }
+#beat-indicator[data-active="true"] .status-dot { background: var(--green); }
+#ppg-trace { fill: var(--green); stroke: none; }
+.ppg-note { margin-top: 6px; color: var(--muted); font-size: 12px; }
+[hidden].chart-empty { display: none; }

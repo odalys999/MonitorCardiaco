@@ -33,16 +33,17 @@ export const databaseSetup = `
 
 export const migration = new URL('../supabase/migrations/202612080001_monitor_storage.sql', import.meta.url);
 
-export async function fixture() {
+export async function fixture({ ubidotsFetch, now } = {}) {
   const pg = new PGlite();
   const objects = new Map();
   const failures = { write: false, read: false, remove: false, corrupt: false };
   await pg.exec(databaseSetup);
   await pg.exec(await readFile(migration, 'utf8'));
+  await pg.exec(await readFile(new URL('../supabase/migrations/202612080003_monitor_ubidots.sql', import.meta.url), 'utf8'));
   await pg.query('insert into auth.users values ($1), ($2)', [owner, other]);
   await pg.query('insert into monitor_private.administrators values ($1)', [owner]);
   const config = {
-    url: project, publicKey, serviceKey, origins: [origin], ingestKey,
+    url: project, publicKey, serviceKey, origins: [origin], ingestKey, ubidots: { spacing: 0, now },
     tokenKey: toBase64(new Uint8Array(32).fill(45)),
     deleteHash: await passwordHash(deletePassword, new Uint8Array(24).fill(18)),
   };
@@ -50,6 +51,10 @@ export async function fixture() {
   const reply = (data, status = 200) => Response.json(data, { status });
   async function serviceFetch(url, init) {
     const request = new Request(url, init);
+    if (new URL(url).origin === 'https://industrial.api.ubidots.com') {
+      if (!ubidotsFetch) throw new Error('Unexpected provider request');
+      return ubidotsFetch(request);
+    }
     const { pathname } = new URL(url);
     const auth = request.headers.get('Authorization');
     if (pathname === '/auth/v1/user') {
@@ -58,11 +63,12 @@ export async function fixture() {
     }
     if (auth !== 'Bearer ' + serviceKey) return reply({}, 403);
     if (pathname.startsWith('/rest/v1/rpc/monitor_')) {
-      const method = pathname.endsWith('_write') ? 'write' : 'read';
+      const method = pathname.split('/').at(-1);
       const { subject, action, args } = await request.json();
       const { rows } = await pg.transaction(async tx => {
         await tx.exec('set local role service_role');
-        return tx.query('select public.monitor_' + method + '($1, $2, $3) as result', [subject, action, args]);
+        if (!['monitor_read', 'monitor_write', 'monitor_ubidots'].includes(method)) throw new Error('Unknown fixture RPC');
+        return tx.query('select public.' + method + '($1, $2, $3) as result', [subject, action, args]);
       });
       return reply(rows[0].result);
     }

@@ -41,13 +41,22 @@ export async function verifyPassword(password, stored) {
   return equalBytes(await derivePassword(password, salt), expected);
 }
 
-export async function encryptToken(token, owner, secret) {
+async function tokenMaterial(secret) {
   const root = fromBase64(secret ?? '');
   if (root.length !== 32) throw new Error('Configuración de cifrado inválida');
   const material = await crypto.subtle.importKey('raw', root, 'HKDF', false, ['deriveKey']);
   const salt = utf8.encode('MonitorCardiaco');
-  const aes = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt,
-    info: utf8.encode('device-token-encryption') }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  return { material, salt };
+}
+
+function tokenCipher(material, salt, usage) {
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt,
+    info: utf8.encode('device-token-encryption') }, material, { name: 'AES-GCM', length: 256 }, false, [usage]);
+}
+
+export async function encryptToken(token, owner, secret) {
+  const { material, salt } = await tokenMaterial(secret);
+  const aes = await tokenCipher(material, salt, 'encrypt');
   const mac = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt,
     info: utf8.encode('device-token-fingerprint') }, material, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign']);
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -59,4 +68,17 @@ export async function encryptToken(token, owner, secret) {
     encrypted: ['aes-gcm-hkdf', toBase64(iv), toBase64(ciphertext)].join('$'),
     fingerprint: toBase64(fingerprint),
   };
+}
+
+export async function decryptToken(encrypted, owner, secret) {
+  const [format, encodedIv, encodedCipher, extra] = encrypted.split('$');
+  if (format !== 'aes-gcm-hkdf' || !encodedIv || !encodedCipher || extra !== undefined) throw new Error('Cifrado inválido');
+  const iv = fromBase64(encodedIv);
+  if (iv.length !== 12) throw new Error('Cifrado inválido');
+  const { material, salt } = await tokenMaterial(secret);
+  const aes = await tokenCipher(material, salt, 'decrypt');
+  const plaintext = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv, additionalData: utf8.encode(owner) }, aes, fromBase64(encodedCipher),
+  );
+  return new TextDecoder('utf-8', { fatal: true }).decode(plaintext);
 }

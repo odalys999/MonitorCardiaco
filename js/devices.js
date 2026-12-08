@@ -1,4 +1,6 @@
 const waiting = 'Esperando datos';
+const standardVariables = ['bpm', 'beat', 'ppg'];
+const blank = label => ({ label, value: null, timestamp: null });
 
 export function createDeviceStore() {
   const devices = new Map();
@@ -11,22 +13,13 @@ export function createDeviceStore() {
   }
 
   return {
-    subscribe(listener) {
-      events.addEventListener('change', listener);
-    },
-
-    list() {
-      return Array.from(devices.values(), ({ id, name }) => ({ id, name }));
-    },
+    subscribe(listener) { events.addEventListener('change', listener); },
+    list() { return Array.from(devices.values(), ({ id, name, connected }) => ({ id, name, connected })); },
 
     selected() {
       const device = devices.get(selectedId);
       if (!device) return null;
-      const { id, name, label, variables, status, updatedAt } = device;
-      return {
-        id, name, label, status, updatedAt,
-        variables: variables.map(variable => ({ ...variable })),
-      };
+      return { ...device, variables: device.variables.map(variable => ({ ...variable })), samples: [...device.samples] };
     },
 
     select(id) {
@@ -34,80 +27,58 @@ export function createDeviceStore() {
       notify();
     },
 
-    save({ id, name, label, token, variables }) {
-      const existing = devices.get(id);
-      if (id && !existing) return 'Selecciona un dispositivo registrado.';
-      if (!name || !label || (!token && !existing) || variables.length !== 3 || variables.some(value => !value)) {
-        return 'Completa el nombre, el token, el dispositivo y las tres variables.';
-      }
-      if (new Set(variables).size !== variables.length) {
-        return 'Usa un identificador distinto para cada variable.';
-      }
-
-      const key = token || existing.token;
-      if (Array.from(devices.values()).some(device => device.id !== id && device.token === key)) {
-        return 'Este token ya está asociado a otro dispositivo.';
-      }
-
-      const sameSource = existing && existing.label === label && existing.token === key;
-      const previousVariables = sameSource ? existing.variables : [];
-      const slots = variables.map(variableLabel =>
-        previousVariables.find(variable => variable.label === variableLabel)
-          ?? { label: variableLabel, value: null, timestamp: null });
-      const newest = Math.max(...slots.map(variable => variable.timestamp ?? -Infinity));
+    save({ id, name }) {
+      if (!name || (id && !devices.has(id))) return 'Comprueba el nombre y el dispositivo.';
       const deviceId = id ?? String(++nextId);
-
       devices.set(deviceId, {
-        id: deviceId,
-        name,
-        label,
-        token: key,
-        variables: slots,
-        status: newest === -Infinity ? waiting : existing.status,
-        updatedAt: newest === -Infinity ? null : newest,
+        id: deviceId, name, label: '', connected: false, variables: standardVariables.map(blank),
+        status: waiting, updatedAt: null, samples: [],
       });
-
       selectedId = deviceId;
       notify();
       return '';
     },
 
-    loadCloud(rows) {
+    loadCloud(rows, linked = [], clear = false) {
       const previous = new Map(devices);
+      const connectedIds = new Set(linked);
       devices.clear();
       for (const row of rows) {
         const old = previous.get(row.id);
-        const prior = old?.label === row.source_label ? old.variables : [];
-        const variables = row.variables.map(label =>
-          prior.find(variable => variable.label === label) ?? { label, value: null, timestamp: null });
-        const newest = Math.max(...variables.map(variable => variable.timestamp ?? -Infinity));
+        const connected = connectedIds.has(row.id);
+        const keep = !clear && old?.label === row.source_label && old.connected === connected;
+        const variables = row.variables.map(label => (keep && old.variables.find(item => item.label === label)) || blank(label));
         devices.set(row.id, {
-          id: row.id, name: row.name, label: row.source_label, variables,
-          status: newest === -Infinity ? waiting : old.status,
-          updatedAt: newest === -Infinity ? null : newest,
+          id: row.id, name: row.name, label: row.source_label, connected, variables,
+          status: keep ? old.status : waiting, updatedAt: keep ? old.updatedAt : null,
+          samples: keep ? old.samples : [], detail: keep ? old.detail : '',
         });
       }
       if (!devices.has(selectedId)) selectedId = null;
       notify();
     },
 
-    // The future data source must provide the saved device ID and variable label.
-    recordMeasurement(id, sourceLabel, variableLabel, value, timestamp) {
+    updateLive(id, status, rows = [], detail = '') {
       const device = devices.get(id);
-      if (!device || device.label !== sourceLabel) return false;
-      const variable = device.variables.find(entry => entry.label === variableLabel);
-      const validValue = typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value);
-      if (!variable || !validValue || !Number.isFinite(timestamp)
-        || Math.abs(timestamp) > 8.64e15 || (variable.timestamp !== null && timestamp < variable.timestamp)) {
-        return false;
+      if (!device?.connected) return;
+      const previous = device.updatedAt;
+      const ppg = new Map(device.samples.map(sample => [sample.timestamp, sample]));
+      for (const row of rows) {
+        const slot = device.variables.find(item => item.label === row.variable);
+        const time = Number(BigInt(row.timestamp) / 1000n);
+        if (!slot || !Number.isFinite(Number(row.value))) continue;
+        if (slot.timestamp === null || time >= slot.timestamp) {
+          slot.value = row.value;
+          slot.timestamp = time;
+        }
+        if (slot.label === 'ppg') ppg.set(time, { timestamp: time, value: Number(row.value) });
       }
-
-      variable.value = value;
-      variable.timestamp = timestamp;
-      device.updatedAt = Math.max(...device.variables.map(entry => entry.timestamp ?? -Infinity));
-      device.status = 'Recibiendo datos';
+      device.samples = [...ppg.values()].sort((left, right) => left.timestamp - right.timestamp).slice(-120);
+      const newest = Math.max(...device.variables.map(item => item.timestamp ?? -Infinity));
+      device.updatedAt = newest === -Infinity ? null : newest;
+      device.status = typeof status === 'function' ? status(device.updatedAt, previous) : status;
+      device.detail = detail;
       notify();
-      return true;
     },
   };
 }

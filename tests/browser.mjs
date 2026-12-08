@@ -31,7 +31,21 @@ const server = createServer(async (request, response) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const base = 'http://127.0.0.1:' + server.address().port;
-const db = await fixture();
+const liveTime = Date.now() - 1000;
+const db = await fixture({
+  ubidotsFetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/api/v2.0/')) return new Response(null, { status: 403 });
+    const label = url.pathname.split('/').at(-4);
+    if (!['medidor1', 'medidor2'].includes(label)) return new Response(null, { status: 404 });
+    const token = label === 'medidor2' ? 'fixture-browser-secondary' : 'fixture-browser-ubidots';
+    if (request.headers.get('X-Auth-Token') !== token) return new Response(null, { status: 401 });
+    const variable = url.pathname.split('/').at(-3);
+    const readings = { bpm: [76], beat: [1], ppg: [327, 322] }[variable];
+    const limit = Number(url.searchParams.get('page_size'));
+    return Response.json({ next: null, results: readings.slice(0, limit).map((value, i) => ({ timestamp: liveTime - 200 * i, value })) });
+  },
+});
 const deviceId = await db.create('Dispositivo de revisión');
 const otherId = await db.create('Dispositivo secundario');
 const exact = '1.0123456789012345678900';
@@ -354,9 +368,7 @@ try {
   await gear(offline).click();
   await offline.getByRole('button', { name: 'Añadir dispositivo' }).click();
   await offline.getByLabel('Nombre personalizado').fill('Local');
-  await offline.getByLabel('API Token de Ubidots').fill('fixture-local');
-  await offline.getByLabel('Identificador del dispositivo en Ubidots').fill('local');
-  for (const number of [1, 2, 3]) await offline.getByLabel('Variable ' + number).fill('var-' + number);
+  assert(await offline.getByLabel('API Token de Ubidots').isHidden());
   await offline.getByRole('button', { name: 'Guardar dispositivo' }).click();
   await get(offline, 'device-form').waitFor({ state: 'hidden' });
   assert.equal(await offline.locator('[data-monitor="device"]').textContent(), 'Local');
@@ -505,6 +517,65 @@ try {
   assert.equal(await adminPage.getByLabel('Dispositivo en el monitor').locator('option').count(), 1);
   await adminPage.close();
   console.log('CSV y XLSX verificados en descargas de navegador. Confirmación y restablecimiento verificados con la cuenta de prueba.');
+
+  const unselected = await db.request('connect-ubidots', {
+    name: 'Medidor en segundo plano', token: 'fixture-browser-secondary',
+  });
+  assert.equal(unselected.status, 200);
+  let liveDevice;
+  for (const [label, options] of [['pc', {}], ['android', profiles['Pixel 7']], ['iphone', profiles['iPhone 15']]]) {
+    const { defaultBrowserType, ...profile } = options;
+    const context = await browser.newContext({ ...profile, locale: 'es-CO' });
+    const page = await context.newPage();
+    const authState = authFixture();
+    await connect(page, authState);
+    if (liveDevice) await db.pg.exec("update monitor_private.ubidots_sync set eligible_at = '-infinity'");
+    await page.goto(base + '/MonitorCardiaco/');
+    await auth(page);
+    await get(page, 'add-device').click();
+    assert.deepEqual(await get(page, 'device-form').locator('input').evaluateAll(inputs => inputs.map(input => input.name)),
+      ['deviceName', 'token']);
+    if (captures) await get(page, 'device-editor').screenshot({ path: join(captures, label + '-registro-ubidots.png'), animations: 'disabled' });
+    if (!liveDevice) {
+      await page.getByLabel('Nombre personalizado').fill('Medidor de prueba');
+      await page.getByLabel('API Token de Ubidots').fill('fixture-browser-ubidots');
+      await page.getByRole('button', { name: 'Conectar dispositivo' }).click();
+      await get(page, 'device-form').waitFor({ state: 'hidden' });
+      assert.match(await get(page, 'device-connection-status').textContent(), /Medidor de prueba · medidor1.*conectado correctamente/);
+      liveDevice = await get(page, 'device-selection').inputValue();
+      assert(liveDevice);
+    } else {
+      await get(page, 'cancel-device').click();
+      await get(page, 'device-selection').selectOption(liveDevice);
+    }
+    await get(page, 'close-settings').click();
+    await page.waitForFunction(() => document.querySelector('[data-monitor="bpm"]').textContent === '76');
+    assert.equal(await get(page, 'beat-indicator').getAttribute('data-active'), 'true');
+    assert.equal(await get(page, 'ppg-trace').locator('circle').count(), 2);
+    assert(await get(page, 'ppg-note').isVisible());
+    assert(await noOverflow(page));
+    const { rows: [{ count }] } = await db.pg.query('select count(*)::int as count from public.monitor_recent where device_id = $1',
+      [unselected.body.device]);
+    assert.equal(count, 4);
+    assert(!(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).includes('fixture-browser-ubidots'));
+    if (label === 'pc') {
+      await gear(page).click();
+      await db.pg.exec("update monitor_private.ubidots_sync set eligible_at = '-infinity'");
+      await get(page, 'validate-device').click();
+      await page.getByText('Medidor de prueba · medidor1. Conexión verificada.').waitFor();
+      await page.close();
+      const reopened = await context.newPage();
+      await connect(reopened, authState);
+      await reopened.goto(base + '/MonitorCardiaco/');
+      await gear(reopened).click();
+      await get(reopened, 'device-selection').selectOption(liveDevice);
+      assert.match(await get(reopened, 'selected-device-status').textContent(), /medidor1/);
+      assert.equal(authState.logins, 1);
+      assert.equal(authState.actions.filter(action => action === 'connect-ubidots').length, 1);
+    }
+    await context.close();
+    console.log(label + ': registro y visualización BPM, BEAT y PPG con Ubidots simulado');
+  }
 } finally {
   await browser.close();
   await db.pg.close();
