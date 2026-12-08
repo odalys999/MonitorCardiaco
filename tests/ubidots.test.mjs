@@ -13,6 +13,7 @@ function provider() {
   const calls = [];
   const values = new Map();
   const failures = new Map();
+  const queryFailures = new Map();
   const metadata = new Map([['medidor2', { variablesNumber: 3 }], ['medidor3', { variablesNumber: 0 }]]);
   const disconnected = new Set();
   const fetch = async request => {
@@ -22,7 +23,9 @@ function provider() {
     assert.equal(api, 'api');
     assert(!url.searchParams.has('token'));
     assert.equal(request.redirect, 'error');
-    calls.push({ label, variable, start: url.searchParams.get('start'), end: url.searchParams.get('end') });
+    const start = url.searchParams.get('start');
+    const size = Number(url.searchParams.get('page_size'));
+    calls.push({ label, variable, start, end: url.searchParams.get('end'), size });
     const name = label.replace(/^~/, '');
     const authorized = keyFor[name] === token || (name === 'medidor1' && token === 'fixture-rotated')
       || (['medidor1', 'medidor2'].includes(name) && token === 'fixture-multiple')
@@ -36,20 +39,19 @@ function provider() {
     if (token === 'fixture-write-only') return new Response(null, { status: 403 });
     if (!authorized) return new Response(null, { status: 404 });
     if (disconnected.has(label)) throw new Error('fixture network unavailable');
-    const failure = failures.get(label);
+    const failure = failures.get(label) ?? queryFailures.get(variable)?.(start !== null, size);
     if (failure) return new Response(null, { status: failure, headers: { 'Retry-After': '137' } });
     const table = token === 'fixture-empty-unverified' ? [] : values.get(label)?.[variable];
     if (!table) return new Response(null, { status: 404 });
     const from = Number(url.searchParams.get('start') ?? 0);
     const to = Number(url.searchParams.get('end') ?? now);
-    const size = Number(url.searchParams.get('page_size'));
     const matching = table.filter(row => row.timestamp >= from && row.timestamp <= to)
       .toSorted((a, b) => b.timestamp - a.timestamp);
     const dots = matching.slice(0, size).map(dot => `{"timestamp":${dot.timestamp},"value":${dot.value}}`);
     // A returned pagination URL must never receive credentials.
     return new Response(`{"next":${matching.length > size ? '"https://invalid.example/a"' : 'null'},"results":[${dots}]}`);
   };
-  return { fetch, calls, values, failures, disconnected };
+  return { fetch, calls, values, failures, queryFailures, disconnected };
 }
 
 test('Ubidots registration, encrypted isolation, bounded recovery and deletion protection', async t => {
@@ -192,4 +194,91 @@ test('cancelling detection stops provider probes and leaves no device', async t 
   assert.equal((await result.json()).error, 'ubidots_connection');
   assert.equal(requests, 1);
   assert.deepEqual((await request('session')).body.devices, []);
+});
+
+test('sync distinguishes HTTP failures per variable and keeps the history cursor after a successful recent read', async t => {
+  const source = provider();
+  let currentTime = now;
+  const { pg, request } = await fixture({ ubidotsFetch: source.fetch, now: () => currentTime });
+  t.after(() => pg.close());
+
+  const initial = { timestamp: now - 1000, value: '76' };
+  const dots = { bpm: [initial], beat: [{ ...initial, value: '1' }], ppg: [{ ...initial, value: precise }] };
+  source.values.set('medidor1', dots);
+  const connect = (token, name) => request('connect-ubidots', { name, token });
+  const registered = await connect(tokenA, 'Medidor 1');
+  assert.equal(registered.status, 200, JSON.stringify(registered));
+  const device = registered.body.device;
+  const allow = id => pg.query("update monitor_private.ubidots_sync set eligible_at = '-infinity' where device_id = $1", [id]);
+  const sync = id => request('sync-ubidots', { device: id });
+  const cursors = async () => (await pg.query('select cursors from monitor_private.ubidots_sync where device_id = $1', [device])).rows[0].cursors;
+  assert.equal((await sync(device)).body.rows.length, 3);
+  const first = await cursors();
+
+  currentTime += 60_000;
+  dots.bpm.push({ timestamp: now - 500, value: '77' });
+  dots.ppg.push({ timestamp: now - 300, value: '2.4' });
+  source.queryFailures.set('bpm', ranged => ranged ? 403 : null);
+  source.queryFailures.set('beat', () => 404);
+  await allow(device);
+  const limited = await sync(device);
+  assert.equal(limited.body.problem, undefined);
+  assert(limited.body.pending);
+  assert(limited.body.rows.some(row => row.variable === 'bpm' && row.value === '77'));
+  assert(limited.body.rows.some(row => row.variable === 'ppg' && row.value === '2.4'));
+  assert.deepEqual(limited.body.issues, [
+    { code: 'ubidots_recent_only', variable: 'bpm' },
+    { code: 'ubidots_not_found', variable: 'beat' },
+  ]);
+  let saved = await cursors();
+  assert.deepEqual(saved.bpm, first.bpm);
+  assert.deepEqual(saved.beat, first.beat);
+  assert.equal(saved.ppg.completed, currentTime);
+
+  source.queryFailures.set('bpm', (_ranged, size) => size > 1 ? 403 : null);
+  dots.bpm.push({ timestamp: now - 250, value: '78' });
+  await allow(device);
+  const single = await sync(device);
+  assert(single.body.rows.some(row => row.variable === 'bpm' && row.value === '78'));
+  assert.deepEqual((await cursors()).bpm, first.bpm);
+
+  source.queryFailures.set('bpm', () => 403);
+  dots.ppg.push({ timestamp: now - 200, value: precise });
+  await allow(device);
+  const refused = await sync(device);
+  assert.equal(refused.body.problem, 'ubidots_permission');
+  assert(!refused.body.rows.some(row => row.variable === 'bpm'));
+  assert(refused.body.rows.some(row => row.variable === 'ppg' && row.timestamp === String(BigInt(now - 200) * 1000n)));
+  assert.deepEqual(refused.body.issues, [
+    { code: 'ubidots_permission', variable: 'bpm' },
+    { code: 'ubidots_not_found', variable: 'beat' },
+  ]);
+
+  source.queryFailures.set('bpm', () => 401);
+  await allow(device);
+  let mark = source.calls.length;
+  const invalid = await sync(device);
+  assert.equal(invalid.body.problem, 'ubidots_credentials');
+  assert.equal(source.calls.length - mark, 1);
+  assert.deepEqual(invalid.body.rows, []);
+
+  source.queryFailures.set('bpm', () => 404);
+  source.queryFailures.set('ppg', () => 404);
+  await allow(device);
+  mark = source.calls.length;
+  const missing = await sync(device);
+  assert.equal(missing.body.problem, 'ubidots_not_found');
+  assert.equal(missing.body.issues.length, 3);
+  assert(source.calls.slice(mark, mark + 3).every(call => call.start !== null));
+  assert.deepEqual(missing.body.rows, []);
+
+  source.queryFailures.clear();
+  const noVariables = await connect(tokenC, 'Medidor sin variables');
+  assert.deepEqual((await sync(noVariables.body.device)).body.issues, [{ code: 'ubidots_variables_pending' }]);
+  source.values.set('medidor2', { bpm: [], beat: [], ppg: [] });
+  const noData = await connect(tokenB, 'Medidor sin datos');
+  const empty = await sync(noData.body.device);
+  assert.deepEqual(empty.body.rows, []);
+  assert.deepEqual(empty.body.issues, []);
+  assert.equal(empty.body.problem, undefined);
 });

@@ -5,6 +5,19 @@ const interval = 60_000;
 const staleAfter = 3 * interval;
 export const isRecent = time => time != null && Date.now() - time <= staleAfter;
 
+function syncDetail(issues = [], problem) {
+  const groups = new Map();
+  for (const { code, variable } of issues) {
+    if (!groups.has(code)) groups.set(code, []);
+    if (variable) groups.get(code).push(variable);
+  }
+  if (problem && !groups.has(problem)) groups.set(problem, []);
+  return [...groups].map(([message, variables]) => {
+    const summary = cloudMessage({ message });
+    return variables.length ? variables.join(', ') + ' · ' + summary : summary;
+  }).join(' ');
+}
+
 export function createUbidotsSync(cloud, devices) {
   let scope;
   let timer;
@@ -35,10 +48,15 @@ export function createUbidotsSync(cloud, devices) {
           devices.updateLive(id, last => last === null ? 'Esperando datos' : (isRecent(last) ? 'Conectado' : 'Sin actividad reciente'), result.rows);
           continue;
         }
+        const detail = syncDetail(result.issues, result.problem);
         if (result.problem) {
           const invalid = result.problem === 'ubidots_credentials';
-          devices.updateLive(id, invalid ? 'Credenciales inválidas' : 'Error de conexión', result.rows,
-            cloudMessage({ message: result.problem }));
+          const status = {
+            ubidots_credentials: 'Credenciales inválidas',
+            ubidots_permission: 'Acceso rechazado',
+            ubidots_not_found: 'Mediciones no disponibles',
+          }[result.problem] ?? 'Error de conexión';
+          devices.updateLive(id, status, result.rows, detail);
           const failures = (retry?.failures ?? 0) + 1;
           retries.set(id, { failures, until: Date.now() + Math.max((result.retryAfter ?? 0) * 1000,
             invalid ? 600_000 : Math.min(600_000, interval * 2 ** (failures - 1))) });
@@ -49,7 +67,7 @@ export function createUbidotsSync(cloud, devices) {
           if (last === null) return 'Esperando datos';
           if (!isRecent(last)) return 'Sin actividad reciente';
           return previous === null || last > previous ? 'Recibiendo datos' : 'Conectado';
-        }, result.rows);
+        }, result.rows, detail);
       } catch (error) {
         if (signal.aborted) return;
         devices.updateLive(id, 'Error de conexión', [], cloudMessage(error));

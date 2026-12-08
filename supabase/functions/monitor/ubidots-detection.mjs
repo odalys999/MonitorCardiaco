@@ -14,6 +14,10 @@ export function valuesPath(source, variable) {
   return '/api/v1.6/devices/' + encodeURIComponent(source) + '/' + variable + '/values/';
 }
 
+export function devicePath(source) {
+  return '/api/v2.0/devices/~' + encodeURIComponent(source) + '/';
+}
+
 export async function detectUbidotsDevice(read, verifyPage) {
   const matches = [];
   let invalid = false;
@@ -21,7 +25,7 @@ export async function detectUbidotsDevice(read, verifyPage) {
   let unconfirmed = false;
 
   for (const label of knownDevices) {
-    const { status: metadataStatus, body: metadata } = await read('/api/v2.0/devices/~' + encodeURIComponent(label) + '/');
+    const { status: metadataStatus, body: metadata } = await read(devicePath(label));
     if (metadataStatus === 200 && (typeof metadata?.id !== 'string' || !metadata.id.trim() || metadata.label !== label)) {
       throw new UbidotsError('ubidots_data');
     }

@@ -1,6 +1,6 @@
 import { limitedBytes, validValue } from './codec.mjs';
 import { decryptToken } from './security.mjs';
-import { detectUbidotsDevice, UbidotsError, ubidotsVariables, valuesPath } from './ubidots-detection.mjs';
+import { detectUbidotsDevice, devicePath, UbidotsError, ubidotsVariables, valuesPath } from './ubidots-detection.mjs';
 
 export { UbidotsError } from './ubidots-detection.mjs';
 
@@ -9,6 +9,7 @@ const day = 86_400_000;
 const overlap = 120_000;
 const pageSize = 30;
 const numericLexeme = Symbol();
+const seriesProblems = new Set(['ubidots_permission', 'ubidots_not_found', 'ubidots_data', 'ubidots_conflict', 'conflict']);
 
 function retryDelay(value) {
   if (!value) return 60;
@@ -78,9 +79,9 @@ function client(fetcher, token, spacing, signal) {
       }
 
       await response.body?.cancel().catch(() => {});
-      if (response.status === 429) throw new UbidotsError('ubidots_rate', retryDelay(response.headers.get('Retry-After')));
+      if ([420, 429].includes(response.status)) throw new UbidotsError('ubidots_rate', retryDelay(response.headers.get('Retry-After')));
       if (probe && [401, 403, 404].includes(response.status)) return { status: response.status, body: null };
-      if (response.status === 404) return null;
+      if (response.status === 404) throw new UbidotsError('ubidots_not_found');
       if (response.status === 401) throw new UbidotsError('ubidots_credentials');
       if (response.status === 403) throw new UbidotsError('ubidots_permission');
       break;
@@ -112,6 +113,27 @@ function pageRows(body, variable, start, end) {
     end: body.next ? last : null,
     rows: Array.from(rows, ([stamp, value]) => ({ variable, timestamp: String(BigInt(stamp) * 1000n), value })).reverse(),
   };
+}
+
+async function syncPage(read, path, variable, start, end, currentTime) {
+  let body;
+  try {
+    body = await read(path, { start, end, page_size: pageSize });
+  } catch (error) {
+    if (error.code !== 'ubidots_permission') throw error;
+    try {
+      body = await read(path, { page_size: pageSize });
+    } catch (recentError) {
+      if (recentError.code !== 'ubidots_permission') throw recentError;
+      body = await read(path, { page_size: 1 });
+      if (body?.results?.length > 1) throw new UbidotsError('ubidots_data');
+    }
+
+    // Only actual recent observations can be stored. They cannot certify coverage of the historical range.
+    const { rows } = pageRows({ results: body?.results }, variable, 0, Number.MAX_SAFE_INTEGER);
+    return { rows: rows.filter(row => BigInt(row.timestamp) <= BigInt(currentTime) * 1000n), recentOnly: true };
+  }
+  return pageRows(body, variable, start, end);
 }
 
 export function createUbidots(fetcher, rpc, secret, { spacing = 1100, now = Date.now } = {}) {
@@ -161,33 +183,50 @@ export function createUbidots(fetcher, rpc, secret, { spacing = 1100, now = Date
       const claim = await rpc(subject, 'claim', { device, snapshot });
       if (!claim.lease) return { skipped: true, retryAfter: claim.retryAfter, rows: claim.rows };
       const lease = claim.lease;
-      const result = { rows: claim.rows, pending: false, retryAfter: 60 };
+      const result = { rows: claim.rows, pending: false, retryAfter: 60, issues: [] };
+      let currentVariable;
+      let readable = false;
       try {
         const token = await decryptToken(claim.encrypted, subject, secret);
         const read = client(fetcher, token, spacing);
         for (const variable of ubidotsVariables) {
+          currentVariable = variable;
           const cursor = claim.cursors[variable] ?? {};
-          const high = cursor.high ?? now();
+          const currentTime = now();
+          const high = cursor.high ?? currentTime;
           const start = Math.max(0, high - 31 * day, (cursor.completed ?? 0) - overlap);
           const end = cursor.end ?? high;
           try {
-            const body = await read(valuesPath(claim.label, variable), { start, end, page_size: pageSize });
-            if (!body) continue; // A variable may be provisioned by a subsequent ESP32 upload.
-            const page = pageRows(body, variable, start, end);
-            const next = page.end === null ? { completed: high }
+            const page = await syncPage(read, valuesPath(claim.label, variable), variable, start, end, currentTime);
+            const next = page.recentOnly ? cursor : page.end === null ? { completed: high }
               : { completed: cursor.completed ?? 0, high, end: page.end };
-            const { rows } = await rpc(subject, 'commit', { device, lease, variable, cursor: next,
-              fingerprint: claim.fingerprint, rows: page.rows });
-            result.rows.push(...rows);
-            result.pending ||= page.end !== null;
+            if (page.rows.length || !page.recentOnly) {
+              const { rows } = await rpc(subject, 'commit', { device, lease, variable, cursor: next,
+                fingerprint: claim.fingerprint, rows: page.rows });
+              result.rows.push(...rows);
+            }
+            if (page.recentOnly) result.issues.push({ variable, code: 'ubidots_recent_only' });
+            readable = true;
+            result.pending ||= page.recentOnly || page.end !== null;
           } catch (error) {
-            if (!['ubidots_data', 'ubidots_conflict', 'conflict'].includes(error.code)) throw error;
-            result.problem ??= error.code;
+            if (!seriesProblems.has(error.code)) throw error;
+            result.issues.push({ variable, code: error.code });
+            if (error.code !== 'ubidots_not_found') result.problem ??= error.code;
+          }
+        }
+        currentVariable = null;
+        if (!readable && !result.problem && result.issues.length === ubidotsVariables.length) {
+          const { body } = await read(devicePath(claim.label), {}, true);
+          if (typeof body?.id === 'string' && body.id.trim() && body.label === claim.label && body.variablesNumber === 0) {
+            result.issues = [{ code: 'ubidots_variables_pending' }];
+          } else {
+            result.problem = 'ubidots_not_found';
           }
         }
       } catch (error) {
         if (!(error instanceof UbidotsError)) throw error;
         result.problem = error.code;
+        result.issues.push({ variable: currentVariable, code: error.code });
         result.retryAfter = Math.max(result.retryAfter, error.retryAfter ?? 0);
       } finally {
         await rpc(subject, 'finish', { device, lease, retryAfter: result.retryAfter });

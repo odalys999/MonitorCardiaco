@@ -339,7 +339,7 @@ export function createHandler(config, fetcher = fetch) {
     } catch (error) {
       if (error instanceof UbidotsError) {
         const status = {
-          ubidots_device: 404, ubidots_credentials: 403, ubidots_ambiguous: 409,
+          ubidots_device: 404, ubidots_credentials: 401, ubidots_ambiguous: 409,
           ubidots_changed: 409, ubidots_wait: 409, ubidots_unconfirmed: 422,
           ubidots_permission: 403, ubidots_rate: 429,
         }[error.code] ?? 502;
