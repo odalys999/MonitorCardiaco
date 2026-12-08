@@ -55,3 +55,12 @@
 @media (prefers-reduced-motion: reduce) {
   .icon-button { transition: none; }
 }
+
+@media (max-width: 480px) {
+  .reading-grid { gap: 8px; }
+  .reading-item { padding: 10px; }
+}
+
+@media (max-width: 400px) {
+  .variable-inputs { grid-template-columns: 1fr; }
+}

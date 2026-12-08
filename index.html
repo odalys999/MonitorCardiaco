@@ -102,6 +102,16 @@
         </div>
       </div>
     </dl>
+    <section class="device-readings" id="device-readings" aria-labelledby="readings-title" hidden>
+      <h2 id="readings-title">Variables del dispositivo</h2>
+      <dl class="reading-grid" id="device-reading-list"></dl>
+    </section>
+    <template id="device-reading-template">
+      <div class="summary-item reading-item">
+        <dt></dt>
+        <dd></dd>
+      </div>
+    </template>
   </main>
 
   <dialog class="settings" id="settings" aria-labelledby="settings-title" aria-describedby="settings-description">
@@ -112,30 +122,65 @@
           <svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#close"></use></svg>
         </button>
       </div>
-      <p class="settings-notice" id="settings-description">
-        <svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#info"></use></svg>
-        <span>La integración con Ubidots todavía no está disponible. Los ajustes de conexión se habilitarán en una fase posterior.</span>
-      </p>
-      <fieldset class="settings-fields" disabled>
-        <legend class="sr-only">Ajustes de conexión con Ubidots</legend>
-        <label>
-          API Token de Ubidots
-          <input type="password" placeholder="API Token" autocomplete="off" spellcheck="false">
-        </label>
-        <label>
-          Dispositivo
-          <select><option value="">Seleccionar dispositivo</option></select>
-        </label>
-        <label>
-          Variable de frecuencia cardíaca
-          <select><option value="">Seleccionar variable de BPM</option></select>
-        </label>
-        <label>
-          Variable de señal PPG
-          <select><option value="">Seleccionar variable de PPG</option></select>
-        </label>
-        <button class="connect-button" type="button" disabled>Conectar</button>
-      </fieldset>
+      <div class="settings-fields">
+        <label for="appearance">Apariencia</label>
+        <select id="appearance">
+          <option value="auto">Automático</option>
+          <option value="light">Claro</option>
+          <option value="dark">Oscuro</option>
+        </select>
+      </div>
+      <section class="device-settings" aria-labelledby="devices-title">
+        <h3 id="devices-title">Dispositivos</h3>
+        <p class="settings-notice" id="settings-description">
+          <svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#info"></use></svg>
+          <span>Las configuraciones se conservan hasta que recargues o cierres la página. La conexión con Ubidots aún no está disponible.</span>
+        </p>
+        <div class="settings-fields">
+          <label for="device-selection">Dispositivo en el monitor</label>
+          <select id="device-selection"><option value="">Sin dispositivo</option></select>
+        </div>
+        <p class="device-status" id="selected-device-status" aria-live="polite">Sin dispositivos registrados.</p>
+        <div class="settings-actions">
+          <button class="action-button action-primary" id="add-device" type="button" aria-controls="device-form">Añadir dispositivo</button>
+          <button class="action-button" id="edit-device" type="button" aria-controls="device-form" disabled>Editar dispositivo</button>
+        </div>
+
+        <form class="device-form" id="device-form" method="dialog" autocomplete="off" aria-labelledby="device-form-title" hidden>
+          <h4 id="device-form-title">Añadir dispositivo</h4>
+          <div class="settings-fields">
+            <label>Nombre personalizado
+              <input name="deviceName" type="text" maxlength="80" required>
+            </label>
+            <label>API Token de Ubidots
+              <input name="token" type="password" autocomplete="new-password" spellcheck="false" aria-describedby="token-hint" required>
+            </label>
+            <p class="field-hint" id="token-hint"></p>
+            <label>Identificador del dispositivo en Ubidots
+              <input name="deviceLabel" type="text" autocapitalize="none" spellcheck="false" maxlength="128" required>
+            </label>
+          </div>
+          <fieldset class="settings-fields variable-fields">
+            <legend>Identificadores de las variables en Ubidots</legend>
+            <div class="variable-inputs">
+              <label>Variable 1
+                <input name="variable1" type="text" autocapitalize="none" spellcheck="false" maxlength="128" required>
+              </label>
+              <label>Variable 2
+                <input name="variable2" type="text" autocapitalize="none" spellcheck="false" maxlength="128" required>
+              </label>
+              <label>Variable 3
+                <input name="variable3" type="text" autocapitalize="none" spellcheck="false" maxlength="128" required>
+              </label>
+            </div>
+          </fieldset>
+          <p class="form-error" id="device-form-error" role="alert"></p>
+          <div class="settings-actions">
+            <button class="action-button action-primary" type="submit">Guardar dispositivo</button>
+            <button class="action-button" id="cancel-device" type="button">Cancelar</button>
+          </div>
+        </form>
+      </section>
     </div>
   </dialog>
 </body>
