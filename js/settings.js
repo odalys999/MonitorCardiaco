@@ -1,4 +1,4 @@
-export function initializeSettings(devices) {
+export function initializeSettings(devices, saveDevice) {
   const dialog = document.querySelector('#settings');
   const openButton = document.querySelector('#open-settings');
   const closeButton = document.querySelector('#close-settings');
@@ -14,6 +14,8 @@ export function initializeSettings(devices) {
   const { deviceName, deviceLabel, token, variable1, variable2, variable3 } = form.elements;
   const variableFields = [variable1, variable2, variable3];
   let editingId = null;
+  let formVersion = 0;
+  const saveButton = form.querySelector('[type=submit]');
 
   function renderDevices() {
     const selected = devices.selected();
@@ -27,6 +29,7 @@ export function initializeSettings(devices) {
   }
 
   function hideForm() {
+    formVersion++;
     form.reset();
     form.hidden = true;
     error.textContent = '';
@@ -73,15 +76,19 @@ export function initializeSettings(devices) {
     hideForm();
     target.focus();
   });
-  form.addEventListener('submit', (event) => {
+  form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const message = devices.save({
+    const submittedVersion = formVersion;
+    saveButton.disabled = true;
+    const message = await saveDevice({
       id: editingId,
       name: deviceName.value.trim(),
       label: deviceLabel.value.trim(),
       token: token.value.trim(),
       variables: variableFields.map(field => field.value.trim()),
     });
+    saveButton.disabled = false;
+    if (submittedVersion !== formVersion) return;
 
     if (message) {
       error.textContent = message;

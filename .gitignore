@@ -2,3 +2,6 @@
 Thumbs.db
 .env
 .env.*
+tests/node_modules/
+supabase/.temp/
+supabase/.branches/

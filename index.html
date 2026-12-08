@@ -8,6 +8,7 @@
   <link rel="icon" type="image/svg+xml" href="./assets/icons/heart.svg">
   <link rel="stylesheet" href="./css/styles.css">
   <link rel="stylesheet" href="./css/responsive.css">
+  <link rel="stylesheet" href="./css/storage.css">
   <script type="module" src="./js/app.js"></script>
 </head>
 <body>
@@ -30,8 +31,14 @@
 
   <main class="page-width dashboard">
     <div class="page-heading">
-      <h1>Monitor en tiempo real</h1>
-      <p>Frecuencia cardíaca y señal óptica del sensor.</p>
+      <div>
+        <h1>Monitor en tiempo real</h1>
+        <p>Frecuencia cardíaca y señal óptica del sensor.</p>
+      </div>
+      <button class="action-button history-open" id="open-history" type="button" aria-haspopup="dialog">
+        <svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#clock"></use></svg>
+        Historial
+      </button>
     </div>
 
     <section class="monitor" aria-labelledby="measurement-title">
@@ -134,7 +141,7 @@
         <h3 id="devices-title">Dispositivos</h3>
         <p class="settings-notice" id="settings-description">
           <svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#info"></use></svg>
-          <span>Las configuraciones se conservan hasta que recargues o cierres la página. La conexión con Ubidots aún no está disponible.</span>
+          <span id="device-persistence">Sin una sesión autorizada, los dispositivos se conservan hasta cerrar o recargar la página. La conexión con Ubidots aún no está disponible.</span>
         </p>
         <div class="settings-fields">
           <label for="device-selection">Dispositivo en el monitor</label>
@@ -181,6 +188,120 @@
           </div>
         </form>
       </section>
+      <details class="device-settings" id="storage-settings">
+        <summary>Almacenamiento</summary>
+        <p class="device-status" id="cloud-status" role="status">Supabase sin configurar.</p>
+        <form class="settings-fields storage-form" id="cloud-login" method="dialog" autocomplete="on" hidden>
+          <label>Correo electrónico<input name="email" type="email" autocomplete="username" required></label>
+          <label>Contraseña de la cuenta<input name="password" type="password" autocomplete="current-password" required></label>
+          <button type="submit" class="action-button action-primary">Iniciar sesión</button>
+        </form>
+        <p id="cloud-message" class="form-error" role="status"></p>
+        <div id="cloud-content" hidden>
+          <div class="settings-actions">
+            <button id="storage-refresh" class="action-button" type="button">Actualizar métricas</button>
+            <button id="cloud-logout" class="action-button" type="button">Cerrar sesión</button>
+          </div>
+          <dl class="storage-metrics" id="storage-metrics"></dl>
+          <div id="archive-settings" hidden>
+            <h3>Archivado</h3>
+            <form id="archive-form" method="dialog" class="storage-form settings-fields">
+              <label>Archivar mediciones anteriores a<input name="before" type="datetime-local" required></label>
+              <button class="action-button" type="submit">Archivar un bloque</button>
+            </form>
+            <p id="archive-message" class="device-status" role="status"></p>
+          </div>
+          <section class="danger-zone" id="danger-zone" aria-labelledby="danger-title" hidden>
+            <h3 id="danger-title">Zona de peligro</h3>
+            <form class="settings-fields storage-form" id="deletion-form" method="dialog">
+              <label>Operación
+                <select name="mode">
+                  <option value="all">Eliminar todo el historial</option>
+                  <option value="device">Eliminar el historial de un dispositivo</option>
+                  <option value="range">Eliminar registros por fecha</option>
+                  <option value="devices">Eliminar dispositivos registrados</option>
+                  <option value="reset">Restablecimiento completo</option>
+                </select>
+              </label>
+              <label id="delete-device-field" hidden>Dispositivo<select name="device"></select></label>
+              <fieldset id="delete-multiple-field" class="device-checklist" hidden><legend>Dispositivos que se eliminarán</legend></fieldset>
+              <div class="date-fields" id="deletion-dates" hidden>
+                <label>Desde<input name="from" type="datetime-local"></label>
+                <label>Hasta (sin incluir)<input name="to" type="datetime-local"></label>
+              </div>
+              <button class="action-button" type="submit">Revisar el alcance</button>
+            </form>
+            <form class="settings-fields storage-form" id="confirm-deletion" method="dialog" autocomplete="off" hidden>
+              <p id="deletion-preview"></p>
+              <label>Contraseña de eliminación<input name="password" type="password" maxlength="512" autocomplete="off" required></label>
+              <label>Escribe ELIMINAR para confirmar<input name="confirmation" type="text" pattern="ELIMINAR" autocomplete="off" required></label>
+              <button class="action-button danger-button" type="submit">Confirmar eliminación</button>
+            </form>
+            <div class="settings-actions">
+              <button id="resume-deletion" class="action-button" type="button" hidden>Reanudar eliminación</button>
+              <button id="cleanup-storage" class="action-button" type="button">Procesar limpieza pendiente</button>
+            </div>
+            <p id="deletion-message" class="device-status" role="status"></p>
+          </section>
+        </div>
+      </details>
+    </div>
+  </dialog>
+  <dialog class="settings history-dialog" id="history" aria-labelledby="history-title">
+    <div class="settings-content">
+      <div class="settings-header">
+        <h2 id="history-title">Historial</h2>
+        <button class="icon-button" id="close-history" type="button" aria-label="Cerrar historial" autofocus>
+          <svg class="icon" aria-hidden="true"><use href="./assets/icons/interface.svg#close"></use></svg>
+        </button>
+      </div>
+      <p id="history-message" class="device-status" role="status"></p>
+      <form class="settings-fields storage-form" id="history-filters" method="dialog" hidden>
+        <label>Dispositivo<select name="device" required></select></label>
+        <div class="date-fields">
+          <label>Desde<input name="from" type="datetime-local"></label>
+          <label>Hasta (sin incluir)<input name="to" type="datetime-local"></label>
+        </div>
+        <fieldset class="device-checklist" id="history-variables"><legend>Variables</legend></fieldset>
+        <div class="settings-actions">
+          <button class="action-button action-primary" type="submit">Consultar</button>
+          <button class="action-button" id="history-count" type="button" disabled>Contar registros</button>
+        </div>
+      </form>
+      <figure id="history-chart" class="history-chart chart" hidden>
+        <figcaption class="chart-caption" id="history-chart-title"></figcaption>
+        <svg class="history-plot" viewBox="0 0 600 150" role="img" aria-label="Gráfica de la página actual"></svg>
+      </figure>
+      <div id="history-results" hidden>
+        <p class="device-status" id="history-page-info" role="status"></p>
+        <div class="history-table" tabindex="0" role="region" aria-label="Registros de la página">
+          <table>
+            <thead><tr><th scope="col">Fecha UTC</th><th scope="col">Variable</th><th scope="col">Valor</th><th scope="col">Origen</th></tr></thead>
+            <tbody id="history-rows"></tbody>
+          </table>
+        </div>
+        <div class="settings-actions">
+          <button class="action-button" id="history-prev" type="button">Anterior</button>
+          <button class="action-button" id="history-next" type="button">Siguiente</button>
+        </div>
+      </div>
+      <details id="history-export" class="device-settings" hidden>
+        <summary>Exportar registros</summary>
+        <div class="settings-fields storage-form">
+          <label>Dispositivos
+            <select id="export-scope"><option value="device">Dispositivo consultado</option><option value="all">Todos los dispositivos autorizados</option></select>
+          </label>
+          <label>Variables
+            <select id="export-variables"><option value="selected">Variables seleccionadas</option><option value="all">Todas las variables</option></select>
+          </label>
+        </div>
+        <div class="settings-actions">
+          <button class="action-button" id="export-csv" type="button">CSV</button>
+          <button class="action-button" id="export-xlsx" type="button">Excel (.xlsx)</button>
+          <button class="action-button" id="cancel-export" type="button" hidden>Cancelar exportación</button>
+        </div>
+        <p id="export-message" class="device-status" role="status"></p>
+      </details>
     </div>
   </dialog>
 </body>

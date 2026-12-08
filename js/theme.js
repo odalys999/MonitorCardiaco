@@ -1,7 +1,7 @@
 const preferenceKey = 'monitor-cardiaco.theme';
 const modes = ['auto', 'light', 'dark'];
 
-export function initializeTheme(selector) {
+export function initializeTheme(selector, onChange) {
   const system = matchMedia('(prefers-color-scheme: dark)');
   const root = document.documentElement;
   const themeColor = document.querySelector('meta[name="theme-color"]');
@@ -22,15 +22,31 @@ export function initializeTheme(selector) {
 
   selector.value = preference;
   selector.addEventListener('change', () => {
-    preference = selector.value;
+    setPreference(selector.value);
+    onChange(preference);
+  });
+
+  function setPreference(mode) {
+    preference = modes.includes(mode) ? mode : 'auto';
+    selector.value = preference;
     apply();
     try {
       localStorage.setItem(preferenceKey, preference);
     } catch {
       // Keep the selected appearance for this page.
     }
-  });
+  }
 
   system.addEventListener('change', apply);
   apply();
+
+  return {
+    set: setPreference,
+    reset() {
+      preference = 'auto';
+      selector.value = preference;
+      apply();
+      try { localStorage.removeItem(preferenceKey); } catch { /* Storage may be disabled. */ }
+    },
+  };
 }

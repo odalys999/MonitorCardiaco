@@ -1,0 +1,59 @@
+[hidden] { display: none !important; }
+
+.page-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.settings-header { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+
+.history-open {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 12px;
+}
+
+.device-settings > summary {
+  width: fit-content;
+  padding-block: 4px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.storage-form { margin-top: 12px; }
+.storage-metrics { display: grid; gap: 3px 12px; margin-block: 14px; }
+.storage-metrics > div { display: grid; grid-template-columns: 1.3fr 1fr; gap: 10px; padding-block: 5px; border-bottom: 1px solid var(--border); }
+.storage-metrics dt { color: var(--muted); font-size: 13px; }
+.storage-metrics dd { overflow-wrap: anywhere; font-size: 13px; font-weight: 600; }
+
+.storage-metrics meter { display: block; width: 100%; height: 8px; margin-top: 3px; accent-color: var(--green); }
+
+.danger-zone { margin-top: 18px; padding: 12px; border: 1px solid var(--brand-border); border-radius: 9px; }
+.danger-zone h3, .danger-button { color: var(--red); }
+.danger-button { border-color: var(--brand-border); background: var(--brand-bg); }
+
+.date-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.date-fields input { width: 100%; min-width: 0; }
+.device-checklist { display: flex; flex-wrap: wrap; gap: 4px 12px; min-width: 0; margin: 0; padding: 6px; border: 1px solid var(--border); border-radius: 7px; }
+.device-checklist label { display: inline-flex; align-items: center; overflow-wrap: anywhere; min-height: 34px; }
+.device-checklist input { width: 16px; min-height: auto; margin: 0; padding: 0; flex: none; accent-color: var(--green); }
+
+.history-dialog { width: min(840px, calc(100% - max(24px, env(safe-area-inset-left)) - max(24px, env(safe-area-inset-right)))); }
+.history-chart { margin-top: 12px; }
+.history-plot { display: block; width: 100%; min-height: 110px; background: var(--chart-bg); fill: none; stroke: var(--green); stroke-width: 2; }
+.history-table { margin-top: 8px; overflow: auto; max-height: 44vh; border: 1px solid var(--border); border-radius: 8px; }
+.history-table table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.history-table th { position: sticky; top: 0; background: var(--surface-raised); text-align: start; }
+.history-table td, .history-table th { padding: 6px 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.history-table td:first-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 520px) {
+  .date-fields { grid-template-columns: 1fr; }
+  .history-table td:first-child { white-space: normal; }
+  .history-table table { table-layout: fixed; }
+}

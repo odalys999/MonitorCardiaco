@@ -72,6 +72,25 @@ export function createDeviceStore() {
       return '';
     },
 
+    loadCloud(rows) {
+      const previous = new Map(devices);
+      devices.clear();
+      for (const row of rows) {
+        const old = previous.get(row.id);
+        const prior = old?.label === row.source_label ? old.variables : [];
+        const variables = row.variables.map(label =>
+          prior.find(variable => variable.label === label) ?? { label, value: null, timestamp: null });
+        const newest = Math.max(...variables.map(variable => variable.timestamp ?? -Infinity));
+        devices.set(row.id, {
+          id: row.id, name: row.name, label: row.source_label, variables,
+          status: newest === -Infinity ? waiting : old.status,
+          updatedAt: newest === -Infinity ? null : newest,
+        });
+      }
+      if (!devices.has(selectedId)) selectedId = null;
+      notify();
+    },
+
     // The future data source must provide the saved device ID and variable label.
     recordMeasurement(id, sourceLabel, variableLabel, value, timestamp) {
       const device = devices.get(id);

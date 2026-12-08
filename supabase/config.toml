@@ -1,0 +1,4 @@
+project_id = "monitor-cardiaco"
+
+[functions.monitor]
+verify_jwt = false

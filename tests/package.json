@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test codec.test.mjs storage.test.mjs",
+    "benchmark": "node --expose-gc benchmark.mjs",
+    "browser": "node browser.mjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.2",
+    "playwright": "1.62.1"
+  }
+}
