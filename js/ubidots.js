@@ -45,7 +45,7 @@ export function createUbidotsSync(cloud, devices) {
         if (signal.aborted) return;
         observed.add(id);
         if (result.skipped) {
-          devices.updateLive(id, last => last === null ? 'Esperando datos' : (isRecent(last) ? 'Conectado' : 'Sin actividad reciente'), result.rows);
+          if (first) devices.updateLive(id, last => last === null ? 'Esperando datos' : (isRecent(last) ? 'Conectado' : 'Sin actividad reciente'), result.rows);
           continue;
         }
         const detail = syncDetail(result.issues, result.problem);

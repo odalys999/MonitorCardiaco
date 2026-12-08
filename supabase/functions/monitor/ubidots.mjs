@@ -8,6 +8,9 @@ const origin = 'https://industrial.api.ubidots.com';
 const day = 86_400_000;
 const overlap = 120_000;
 const pageSize = 30;
+const seriesReadBudget = 36;
+const historySpans = [day, 3_600_000, 300_000];
+const historyCooldown = 6 * 3_600_000;
 const numericLexeme = Symbol();
 const seriesProblems = new Set(['ubidots_permission', 'ubidots_not_found', 'ubidots_data', 'ubidots_conflict', 'conflict']);
 
@@ -78,6 +81,14 @@ function client(fetcher, token, spacing, signal) {
         }
       }
 
+      if (response.status === 403 && 'start' in query) {
+        let code;
+        try {
+          const raw = new TextDecoder().decode(await limitedBytes(response.body, 8192));
+          code = JSON.parse(raw)?.code;
+        } catch { /* Some rejections have no structured response. */ }
+        if (String(code) === '403003') throw new UbidotsError('ubidots_range_rejected');
+      }
       await response.body?.cancel().catch(() => {});
       if ([420, 429].includes(response.status)) throw new UbidotsError('ubidots_rate', retryDelay(response.headers.get('Retry-After')));
       if (probe && [401, 403, 404].includes(response.status)) return { status: response.status, body: null };
@@ -107,33 +118,57 @@ function pageRows(body, variable, start, end) {
     last = time;
   }
   // Keep the boundary millisecond for the next page; it might have other dots.
-  if (body.next && (rows.size < 2 || !Number.isFinite(last))) throw new UbidotsError('ubidots_conflict');
-  if (body.next) rows.delete(last);
+  if (body.next && !Number.isFinite(last)) throw new UbidotsError('ubidots_conflict');
   return {
     end: body.next ? last : null,
+    stalled: Boolean(body.next && rows.size === 1),
     rows: Array.from(rows, ([stamp, value]) => ({ variable, timestamp: String(BigInt(stamp) * 1000n), value })).reverse(),
   };
 }
 
-async function syncPage(read, path, variable, start, end, currentTime) {
+async function recentRows(read, path, variable, currentTime) {
   let body;
   try {
-    body = await read(path, { start, end, page_size: pageSize });
+    body = await read(path, { page_size: pageSize });
   } catch (error) {
     if (error.code !== 'ubidots_permission') throw error;
-    try {
-      body = await read(path, { page_size: pageSize });
-    } catch (recentError) {
-      if (recentError.code !== 'ubidots_permission') throw recentError;
-      body = await read(path, { page_size: 1 });
-      if (body?.results?.length > 1) throw new UbidotsError('ubidots_data');
-    }
-
-    // Only actual recent observations can be stored. They cannot certify coverage of the historical range.
-    const { rows } = pageRows({ results: body?.results }, variable, 0, Number.MAX_SAFE_INTEGER);
-    return { rows: rows.filter(row => BigInt(row.timestamp) <= BigInt(currentTime) * 1000n), recentOnly: true };
+    body = await read(path, { page_size: 1 });
+    if (body?.results?.length > 1) throw new UbidotsError('ubidots_data');
   }
-  return pageRows(body, variable, start, end);
+  // Recent reads can import observations without marking any date range as covered.
+  const { rows } = pageRows({ results: body?.results }, variable, 0, Number.MAX_SAFE_INTEGER);
+  return {
+    rows: rows.filter(row => BigInt(row.timestamp) <= BigInt(currentTime) * 1000n),
+    count: body.results.length,
+  };
+}
+
+async function recoverHistory(read, path, variable, cursor, currentTime, limit) {
+  if (cursor.historyRetryAt > currentTime) return { issue: 'ubidots_recent_only' };
+  const high = cursor.high ?? currentTime;
+  const end = cursor.end ?? high;
+  const floor = Math.max(0, high - 31 * day, (cursor.completed ?? 0) - overlap);
+  const span = historySpans.includes(cursor.historySpan) ? cursor.historySpan : historySpans[0];
+  const start = cursor.windowStart ?? Math.max(floor, end - span + 1);
+  const next = { completed: cursor.completed ?? 0, high, end, historySpan: span };
+  let page;
+  try {
+    page = pageRows(await read(path, { start, end, page_size: limit }), variable, start, end);
+  } catch (error) {
+    const rejectedRange = ['ubidots_range_rejected', 'ubidots_permission'].includes(error.code);
+    const narrower = rejectedRange && historySpans.find(width => width < span && width < end - start + 1);
+    if (narrower) return { cursor: { ...next, historySpan: narrower }, issue: 'ubidots_history_pending' };
+    if (rejectedRange || ['ubidots_credentials', 'ubidots_not_found'].includes(error.code)) {
+      return { cursor: { ...next, historyRetryAt: currentTime + historyCooldown }, issue: 'ubidots_recent_only' };
+    }
+    throw error;
+  }
+
+  if (page.stalled) return { rows: page.rows, cursor: { ...next, windowStart: start,
+    historyRetryAt: currentTime + historyCooldown }, issue: 'ubidots_recent_only' };
+  if (page.end !== null) return { rows: page.rows, cursor: { ...next, end: page.end, windowStart: start }, issue: 'ubidots_history_pending' };
+  if (start > floor) return { rows: page.rows, cursor: { ...next, end: start - 1 }, issue: 'ubidots_history_pending' };
+  return { rows: page.rows, cursor: { completed: high, historySpan: span } };
 }
 
 export function createUbidots(fetcher, rpc, secret, { spacing = 1100, now = Date.now } = {}) {
@@ -183,31 +218,29 @@ export function createUbidots(fetcher, rpc, secret, { spacing = 1100, now = Date
       const claim = await rpc(subject, 'claim', { device, snapshot });
       if (!claim.lease) return { skipped: true, retryAfter: claim.retryAfter, rows: claim.rows };
       const lease = claim.lease;
-      const result = { rows: claim.rows, pending: false, retryAfter: 60, issues: [] };
+      const result = { rows: [], pending: false, retryAfter: 60, issues: [] };
+      const saved = new Map();
+      function addRows(rows) {
+        for (const row of rows) saved.set(row.variable + ':' + row.timestamp, row);
+      }
+      async function commit(variable, cursor, rows = []) {
+        const response = await rpc(subject, 'commit', { device, lease, variable, cursor,
+          fingerprint: claim.fingerprint, rows });
+        addRows(response.rows);
+      }
+      addRows(claim.rows);
       let currentVariable;
-      let readable = false;
       try {
         const token = await decryptToken(claim.encrypted, subject, secret);
-        const read = client(fetcher, token, spacing);
+        const read = client(fetcher, token, spacing, AbortSignal.timeout(38_000));
+        const readable = [];
         for (const variable of ubidotsVariables) {
           currentVariable = variable;
           const cursor = claim.cursors[variable] ?? {};
-          const currentTime = now();
-          const high = cursor.high ?? currentTime;
-          const start = Math.max(0, high - 31 * day, (cursor.completed ?? 0) - overlap);
-          const end = cursor.end ?? high;
           try {
-            const page = await syncPage(read, valuesPath(claim.label, variable), variable, start, end, currentTime);
-            const next = page.recentOnly ? cursor : page.end === null ? { completed: high }
-              : { completed: cursor.completed ?? 0, high, end: page.end };
-            if (page.rows.length || !page.recentOnly) {
-              const { rows } = await rpc(subject, 'commit', { device, lease, variable, cursor: next,
-                fingerprint: claim.fingerprint, rows: page.rows });
-              result.rows.push(...rows);
-            }
-            if (page.recentOnly) result.issues.push({ variable, code: 'ubidots_recent_only' });
-            readable = true;
-            result.pending ||= page.recentOnly || page.end !== null;
+            const { rows, count } = await recentRows(read, valuesPath(claim.label, variable), variable, now());
+            if (rows.length) await commit(variable, cursor, rows);
+            readable.push({ variable, limit: Math.min(pageSize, seriesReadBudget - count) });
           } catch (error) {
             if (!seriesProblems.has(error.code)) throw error;
             result.issues.push({ variable, code: error.code });
@@ -215,12 +248,30 @@ export function createUbidots(fetcher, rpc, secret, { spacing = 1100, now = Date
           }
         }
         currentVariable = null;
-        if (!readable && !result.problem && result.issues.length === ubidotsVariables.length) {
+        if (!readable.length && !result.problem && result.issues.length === ubidotsVariables.length) {
           const { body } = await read(devicePath(claim.label), {}, true);
           if (typeof body?.id === 'string' && body.id.trim() && body.label === claim.label && body.variablesNumber === 0) {
             result.issues = [{ code: 'ubidots_variables_pending' }];
           } else {
             result.problem = 'ubidots_not_found';
+          }
+        }
+        for (const { variable, limit } of readable) {
+          const cursor = claim.cursors[variable] ?? {};
+          try {
+            const history = await recoverHistory(read, valuesPath(claim.label, variable), variable, cursor, now(), limit);
+            if (history.cursor) await commit(variable, history.cursor, history.rows);
+            if (!history.issue) continue;
+            result.issues.push({ variable, code: history.issue });
+            result.pending = true;
+          } catch (error) {
+            if (!(error instanceof UbidotsError) && !seriesProblems.has(error.code)) throw error;
+            result.pending = true;
+            result.issues.push({ variable, code: 'ubidots_history_pending' });
+            if (['ubidots_rate', 'ubidots_connection'].includes(error.code)) {
+              result.retryAfter = Math.max(result.retryAfter, error.retryAfter ?? 0);
+              break;
+            }
           }
         }
       } catch (error) {
@@ -231,6 +282,7 @@ export function createUbidots(fetcher, rpc, secret, { spacing = 1100, now = Date
       } finally {
         await rpc(subject, 'finish', { device, lease, retryAfter: result.retryAfter });
       }
+      result.rows = [...saved.values()];
       return result;
     },
   };

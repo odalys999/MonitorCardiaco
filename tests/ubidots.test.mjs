@@ -39,7 +39,9 @@ function provider() {
     if (token === 'fixture-write-only') return new Response(null, { status: 403 });
     if (!authorized) return new Response(null, { status: 404 });
     if (disconnected.has(label)) throw new Error('fixture network unavailable');
-    const failure = failures.get(label) ?? queryFailures.get(variable)?.(start !== null, size);
+    const width = start === null ? null : Number(url.searchParams.get('end')) - Number(start) + 1;
+    const failure = failures.get(label) ?? queryFailures.get(variable)?.(start !== null, size, width);
+    if (failure === 403003) return Response.json({ code: failure }, { status: 403 });
     if (failure) return new Response(null, { status: failure, headers: { 'Retry-After': '137' } });
     const table = token === 'fixture-empty-unverified' ? [] : values.get(label)?.[variable];
     if (!table) return new Response(null, { status: 404 });
@@ -51,7 +53,7 @@ function provider() {
     // A returned pagination URL must never receive credentials.
     return new Response(`{"next":${matching.length > size ? '"https://invalid.example/a"' : 'null'},"results":[${dots}]}`);
   };
-  return { fetch, calls, values, failures, queryFailures, disconnected };
+  return { fetch, calls, values, failures, queryFailures, metadata, disconnected };
 }
 
 test('Ubidots registration, encrypted isolation, bounded recovery and deletion protection', async t => {
@@ -153,8 +155,10 @@ test('Ubidots registration, encrypted isolation, bounded recovery and deletion p
   source.failures.delete('medidor1');
   await allow(a);
   assert((await sync(a)).body.pending);
-  await allow(a);
-  assert.equal((await sync(a)).body.pending, false);
+  for (let pass = 0; pass < 12; pass++) {
+    await allow(a);
+    assert.equal((await sync(a)).body.pending, true); // Older, as yet unqueried windows remain.
+  }
   const resume = await request('sync-ubidots', { device: a, snapshot: true });
   assert.equal(resume.status, 200, JSON.stringify(resume));
   assert(resume.body.skipped);
@@ -166,7 +170,7 @@ test('Ubidots registration, encrypted isolation, bounded recovery and deletion p
   assert.equal(recent.rows[0].n, 67);
   assert.equal((await pg.query("select count(*)::int as n from public.monitor_recent where device_id = $1", [b])).rows[0].n, 1);
   assert(source.calls.some(call => call.variable === 'ppg' && Number(call.end) < now));
-  assert(source.calls.some(call => call.variable === 'bpm' && Number(call.start) > now - 200_000));
+  assert(source.calls.filter(call => call.start !== null).every(call => Number(call.end) - Number(call.start) < 86_400_000));
 
   const job = (await request('preview-delete', { mode: 'devices', ids: [a] })).body.job;
   assert.equal((await request('start-delete', { job, password: deletePassword, confirmation: 'ELIMINAR' })).status, 200);
@@ -227,20 +231,26 @@ test('sync distinguishes HTTP failures per variable and keeps the history cursor
   assert(limited.body.rows.some(row => row.variable === 'bpm' && row.value === '77'));
   assert(limited.body.rows.some(row => row.variable === 'ppg' && row.value === '2.4'));
   assert.deepEqual(limited.body.issues, [
-    { code: 'ubidots_recent_only', variable: 'bpm' },
     { code: 'ubidots_not_found', variable: 'beat' },
+    { code: 'ubidots_history_pending', variable: 'bpm' },
+    { code: 'ubidots_history_pending', variable: 'ppg' },
   ]);
   let saved = await cursors();
-  assert.deepEqual(saved.bpm, first.bpm);
+  assert.equal(saved.bpm.completed, first.bpm.completed);
+  assert.equal(saved.bpm.end, first.bpm.end);
+  assert.equal(saved.bpm.historySpan, 3_600_000);
   assert.deepEqual(saved.beat, first.beat);
-  assert.equal(saved.ppg.completed, currentTime);
+  assert(saved.ppg.end < first.ppg.end);
 
   source.queryFailures.set('bpm', (_ranged, size) => size > 1 ? 403 : null);
   dots.bpm.push({ timestamp: now - 250, value: '78' });
   await allow(device);
   const single = await sync(device);
   assert(single.body.rows.some(row => row.variable === 'bpm' && row.value === '78'));
-  assert.deepEqual((await cursors()).bpm, first.bpm);
+  saved = await cursors();
+  assert.equal(saved.bpm.completed, first.bpm.completed);
+  assert.equal(saved.bpm.end, first.bpm.end);
+  assert.equal(saved.bpm.historySpan, 300_000);
 
   source.queryFailures.set('bpm', () => 403);
   dots.ppg.push({ timestamp: now - 200, value: precise });
@@ -252,6 +262,7 @@ test('sync distinguishes HTTP failures per variable and keeps the history cursor
   assert.deepEqual(refused.body.issues, [
     { code: 'ubidots_permission', variable: 'bpm' },
     { code: 'ubidots_not_found', variable: 'beat' },
+    { code: 'ubidots_history_pending', variable: 'ppg' },
   ]);
 
   source.queryFailures.set('bpm', () => 401);
@@ -269,7 +280,7 @@ test('sync distinguishes HTTP failures per variable and keeps the history cursor
   const missing = await sync(device);
   assert.equal(missing.body.problem, 'ubidots_not_found');
   assert.equal(missing.body.issues.length, 3);
-  assert(source.calls.slice(mark, mark + 3).every(call => call.start !== null));
+  assert(source.calls.slice(mark, mark + 3).every(call => call.start === null));
   assert.deepEqual(missing.body.rows, []);
 
   source.queryFailures.clear();
@@ -279,6 +290,106 @@ test('sync distinguishes HTTP failures per variable and keeps the history cursor
   const noData = await connect(tokenB, 'Medidor sin datos');
   const empty = await sync(noData.body.device);
   assert.deepEqual(empty.body.rows, []);
-  assert.deepEqual(empty.body.issues, []);
+  assert(empty.body.issues.every(issue => issue.code === 'ubidots_history_pending'));
   assert.equal(empty.body.problem, undefined);
+});
+
+test('403003 narrows historical windows and pauses retries while all three meters keep reading recent values', async t => {
+  const source = provider();
+  let currentTime = now;
+  const { pg, request } = await fixture({ ubidotsFetch: source.fetch, now: () => currentTime });
+  t.after(() => pg.close());
+  const series = ['bpm', 'beat', 'ppg'];
+
+  for (const label of Object.keys(keyFor)) {
+    source.metadata.set(label, { variablesNumber: 3 });
+    source.values.set(label, { bpm: [], beat: [], ppg: [] });
+  }
+  const devices = [];
+  for (const [label, token] of Object.entries(keyFor)) {
+    const connected = await request('connect-ubidots', { name: label, token });
+    assert.equal(connected.status, 200, JSON.stringify(connected));
+    assert.equal(connected.body.state, 'waiting');
+    devices.push([label, connected.body.device]);
+  }
+  for (const variable of series) source.queryFailures.set(variable, dated => dated ? 403003 : null);
+
+  async function sync(id) {
+    await pg.query("update monitor_private.ubidots_sync set eligible_at = '-infinity' where device_id = $1", [id]);
+    const mark = source.calls.length;
+    const { status, body } = await request('sync-ubidots', { device: id });
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(body.problem, undefined);
+    const calls = source.calls.slice(mark);
+    assert.deepEqual(calls.slice(0, 3).map(call => [call.variable, call.start, call.size]),
+      series.map(variable => [variable, null, 30]));
+    return { body, dated: calls.filter(call => call.start !== null) };
+  }
+
+  for (const span of [86_400_000, 3_600_000, 300_000]) {
+    for (const [label, id] of devices) {
+      const { body, dated } = await sync(id);
+      assert.deepEqual(body.rows, []);
+      assert(body.pending);
+      assert.equal(dated.length, 3);
+      assert(dated.every(call => call.label === label && Number(call.end) - Number(call.start) + 1 === span));
+    }
+    currentTime += 60_000;
+  }
+
+  const pause = currentTime;
+  for (const [label, id] of devices) {
+    source.values.get(label).bpm.push({ timestamp: now - 1, value: '76' });
+    const { body, dated } = await sync(id);
+    assert.deepEqual(dated, []);
+    assert(body.pending);
+    assert.deepEqual(body.rows, [{ variable: 'bpm', timestamp: String(BigInt(now - 1) * 1000n), value: '76' }]);
+    assert(body.issues.every(issue => issue.code === 'ubidots_recent_only'));
+    await sync(id);
+    const { rows: [saved] } = await pg.query(
+      'select count(*)::int as count from public.monitor_recent where device_id = $1', [id]);
+    assert.equal(saved.count, 1);
+  }
+
+  currentTime = pause + 6 * 3_600_000;
+  const { dated } = await sync(devices[0][1]);
+  assert(dated.every(call => Number(call.end) - Number(call.start) + 1 === 300_000));
+  assert.equal(dated.length, 3);
+});
+
+test('narrower accessible intervals page through older rows and advance the stored watermark only after coverage', async t => {
+  const source = provider();
+  const { pg, request } = await fixture({ ubidotsFetch: source.fetch, now: () => now });
+  t.after(() => pg.close());
+  const hour = 3_600_000;
+  const samples = Array.from({ length: 75 }, (_, i) => ({
+    timestamp: now - hour + 100 + i * 1000, value: String(100 + i),
+  }));
+  source.values.set('medidor1', { bpm: samples, beat: [], ppg: [] });
+  const connected = await request('connect-ubidots', { name: 'Medidor', token: tokenA });
+  assert.equal(connected.status, 200, JSON.stringify(connected));
+  const id = connected.body.device;
+  const previous = now - hour - 200_000;
+  await pg.query("update monitor_private.ubidots_sync set cursors = jsonb_build_object('bpm', jsonb_build_object('completed', $1::bigint)) where device_id = $2", [previous, id]);
+  source.queryFailures.set('bpm', (dated, _size, width) => dated && width > hour ? 403003 : null);
+
+  async function sync() {
+    await pg.query("update monitor_private.ubidots_sync set eligible_at = '-infinity' where device_id = $1", [id]);
+    const result = await request('sync-ubidots', { device: id });
+    assert.equal(result.status, 200, JSON.stringify(result));
+    assert.equal(result.body.problem, undefined);
+    return (await pg.query("select cursors->'bpm' as bpm from monitor_private.ubidots_sync where device_id = $1", [id])).rows[0].bpm;
+  }
+  const narrowed = await sync();
+  assert.equal(narrowed.historySpan, hour);
+  assert.equal(narrowed.completed, previous);
+  const page = await sync();
+  assert.equal(page.completed, previous);
+  assert.equal(page.windowStart, now - hour + 1);
+  assert(page.end < now);
+  let final = page;
+  for (let i = 0; i < 16 && final.completed === previous; i++) final = await sync();
+  assert.deepEqual(final, { completed: now, historySpan: hour });
+  const { rows } = await pg.query("select time_us::text as timestamp, value_text as value from public.monitor_recent where device_id=$1 order by time_us", [id]);
+  assert.deepEqual(rows, samples.map(row => ({ timestamp: String(BigInt(row.timestamp) * 1000n), value: row.value })));
 });

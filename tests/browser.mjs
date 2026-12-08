@@ -35,8 +35,17 @@ const liveTime = Date.now() - 1000;
 const db = await fixture({
   ubidotsFetch(request) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith('/api/v2.0/')) return new Response(null, { status: 403 });
+    if (url.pathname.startsWith('/api/v2.0/')) {
+      if (url.pathname.endsWith('/~medidor3/') && request.headers.get('X-Auth-Token') === 'fixture-browser-empty') {
+        return Response.json({ id: 'fixture-medidor3', label: 'medidor3', variablesNumber: 3 });
+      }
+      return new Response(null, { status: 403 });
+    }
     const label = url.pathname.split('/').at(-4);
+    if (label === 'medidor3' && request.headers.get('X-Auth-Token') === 'fixture-browser-empty') {
+      if (url.searchParams.has('start')) return Response.json({ code: 403003 }, { status: 403 });
+      return Response.json({ next: null, results: [] });
+    }
     if (!['medidor1', 'medidor2'].includes(label)) return new Response(null, { status: 404 });
     const token = label === 'medidor2' ? 'fixture-browser-secondary' : 'fixture-browser-ubidots';
     if (request.headers.get('X-Auth-Token') !== token) return new Response(null, { status: 401 });
@@ -576,6 +585,20 @@ try {
     await context.close();
     console.log(label + ': registro y visualización BPM, BEAT y PPG con Ubidots simulado');
   }
+
+  const emptyDevice = await db.request('connect-ubidots', { name: 'Medidor sin mediciones', token: 'fixture-browser-empty' });
+  assert.equal(emptyDevice.status, 200);
+  const emptyPage = await browser.newPage({ locale: 'es-CO' });
+  await connect(emptyPage);
+  await emptyPage.goto(base + '/MonitorCardiaco/');
+  await auth(emptyPage);
+  await get(emptyPage, 'device-selection').selectOption(emptyDevice.body.device);
+  const emptyStatus = get(emptyPage, 'selected-device-status');
+  await emptyPage.waitForFunction(() => /Esperando datos.*recuperación del historial sigue pendiente/.test(
+    document.querySelector('#selected-device-status').textContent));
+  assert.doesNotMatch(await emptyStatus.textContent(), /permiso|rechazado|error de conexión/i);
+  await emptyPage.close();
+  console.log('Lecturas recientes vacías con 403003 histórico mantienen Esperando datos.');
 } finally {
   await browser.close();
   await db.pg.close();
