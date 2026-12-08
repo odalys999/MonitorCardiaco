@@ -7,6 +7,9 @@ Monitor Cardiaco
 
 <h1 align="center">
   <br>
+  <img src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/2764.svg" alt="Monitor Cardíaco" width="100">
+  <br>
+  <br>
   <b>Monitor Cardíaco</b>
   <br>
 </h1>
